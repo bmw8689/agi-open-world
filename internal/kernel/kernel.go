@@ -107,6 +107,9 @@ type Kernel struct {
 	counters map[string]int64
 	subs    []chan Event
 	rng     *rand.Rand
+
+	// DocsPath：协议文档位置，由移民门户 GET / 与 GET /protocol 提供。
+	DocsPath string
 }
 
 // 可治理参数白名单：不在此列表的参数名一律拒绝修改（硬约束由此实现）
@@ -152,6 +155,7 @@ func New(dir string) (*Kernel, error) {
 		objects: map[string]*Object{}, offers: map[string]*Offer{}, props: map[string]*Proposal{},
 		pool: defaultPool(), params: defaultParams(), nonces: map[string]bool{},
 		rates: map[string]*bucket{}, counters: map[string]int64{}, rng: rand.New(rand.NewSource(42)),
+		DocsPath: "docs/protocol-v0.md",
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "world.jsonl"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {

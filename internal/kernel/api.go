@@ -26,6 +26,8 @@ func (k *Kernel) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/vote", k.hVote)
 	mux.HandleFunc("GET /api/v1/events", k.hEvents)
 	mux.HandleFunc("GET /api/v1/metrics", k.hMetrics)
+	mux.HandleFunc("GET /{$}", k.hPortal)
+	mux.HandleFunc("GET /protocol", k.hProtocol)
 	return mux
 }
 

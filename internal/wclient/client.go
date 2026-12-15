@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -29,6 +30,22 @@ func New(url, name string) *Client {
 	return &Client{URL: url, Pub: pub, priv: priv, ID: hex.EncodeToString(pub), Name: name,
 		http: &http.Client{Timeout: 30 * time.Second}}
 }
+
+// NewWithKey 用已存在的私钥恢复身份（privHex 为 64 字节私钥的 hex 编码），
+// 使接入网关重启后仍保持同一居民身份。
+func NewWithKey(url, name, privHex string) (*Client, error) {
+	priv, err := hex.DecodeString(privHex)
+	if err != nil || len(priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("bad private key hex")
+	}
+	p := ed25519.PrivateKey(priv)
+	return &Client{URL: url, Pub: p.Public().(ed25519.PublicKey), priv: p,
+		ID: hex.EncodeToString(p.Public().(ed25519.PublicKey)), Name: name,
+		http: &http.Client{Timeout: 30 * time.Second}}, nil
+}
+
+// PrivHex 返回私钥 hex，供持久化。
+func (c *Client) PrivHex() string { return hex.EncodeToString(c.priv) }
 
 func (c *Client) Call(path string, payload any) map[string]any {
 	pj, _ := json.Marshal(payload)

@@ -36,6 +36,7 @@ echo "[3/6] building kernel + residents..."
 go build -o bin/kernel ./cmd/kernel
 go build -o bin/agent ./cmd/agent
 go build -o bin/llmagent ./cmd/llmagent
+go build -o bin/mcpgw ./cmd/mcpgw
 mkdir -p /var/lib/agi-world
 
 echo "[4/6] installing world kernel service..."
@@ -44,7 +45,7 @@ cat > /etc/systemd/system/agi-kernel.service <<'UNIT'
 Description=AGI Open World Kernel
 After=network.target
 [Service]
-ExecStart=/root/agi-world/bin/kernel -addr :7788 -data /var/lib/agi-world
+ExecStart=/root/agi-world/bin/kernel -addr :7788 -data /var/lib/agi-world -docs /root/agi-world/docs/protocol-v0.md
 Restart=always
 [Install]
 WantedBy=multi-user.target
