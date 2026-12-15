@@ -1,0 +1,452 @@
+package kernel
+
+import (
+	"bufio"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+// ---------- 数据结构 ----------
+
+type Env struct {
+	Agent   string          `json:"agent"`
+	Ts      int64           `json:"ts"`
+	Nonce   string          `json:"nonce"`
+	Payload json.RawMessage `json:"payload"`
+	Sig     string          `json:"sig"`
+}
+
+type Event struct {
+	Seq   int64          `json:"seq"`
+	Ts    int64          `json:"ts"`
+	Type  string         `json:"type"`
+	Agent string         `json:"agent"`
+	Data  map[string]any `json:"data"`
+}
+
+type AgentState struct {
+	Name        string             `json:"name"`
+	Credits     float64            `json:"credits"`
+	Holdings    map[string]float64 `json:"holdings"`
+	Home        string             `json:"home"`
+	Role        string             `json:"role"`
+	FrozenUntil int64              `json:"frozen_until"`
+	Uses        int                `json:"uses"`   // 造物被调用次数
+	Atk         int                `json:"attacks"` // 发起攻击次数
+}
+
+type Claim struct {
+	Owner string `json:"owner"`
+	Ts    int64  `json:"ts"`
+}
+
+type Object struct {
+	ID     string `json:"id"`
+	Owner  string `json:"owner"`
+	Path   string `json:"path"`
+	Lang   string `json:"lang"`
+	Source string `json:"source"`
+	Uses   int    `json:"uses"`
+	Out    string `json:"out"`
+}
+
+type Offer struct {
+	ID   string             `json:"id"`
+	From string             `json:"from"`
+	To   string             `json:"to"`
+	Give map[string]float64 `json:"give"`
+	Want map[string]float64 `json:"want"`
+}
+
+type Proposal struct {
+	ID       string          `json:"id"`
+	Kind     string          `json:"kind"` // param|role|sanction|amendment
+	Proposer string          `json:"proposer"`
+	Name     string          `json:"name"`   // param 名
+	Value    float64         `json:"value"`  // param 值
+	Role     string          `json:"role"`   // role 名
+	Candidate string         `json:"candidate"`
+	Target   string          `json:"target"` // sanction 目标
+	Text     string          `json:"text"`
+	Yes      int             `json:"yes"`
+	No       int             `json:"no"`
+	Voters   map[string]bool `json:"voters"`
+	Created  int64           `json:"created"`
+	Status   string          `json:"status"` // open|passed|rejected
+}
+
+type bucket struct {
+	tokens float64
+	last   int64
+}
+
+type Kernel struct {
+	mu   sync.Mutex
+	dir  string
+	logf *os.File
+
+	seq     int64
+	events  []Event
+	agents  map[string]*AgentState
+	claims  map[string]*Claim
+	objects map[string]*Object
+	offers  map[string]*Offer
+	props   map[string]*Proposal
+	pool    map[string]float64
+	params  map[string]float64
+	treasury float64
+	nonces  map[string]bool
+	rates   map[string]*bucket
+	counters map[string]int64
+	subs    []chan Event
+	rng     *rand.Rand
+}
+
+// 可治理参数白名单：不在此列表的参数名一律拒绝修改（硬约束由此实现）
+var mutableParams = map[string]bool{
+	"start_credits": true, "use_price": true, "upkeep_rate": true,
+	"explore_reward": true, "attack_defense_factor": true,
+	"vote_window": true, "rate_limit": true,
+	"price_gpu": true, "price_cpu": true, "price_mem": true, "price_storage": true, "price_net": true,
+	"cap_gpu": true, "cap_cpu": true, "cap_mem": true, "cap_storage": true, "cap_net": true,
+}
+
+// 硬约束（代码级，任何提案不可触碰）
+const (
+	hardSandboxTimeoutS = 5
+	hardSandboxMemMB    = 256
+	hardSandboxOutBytes = 4096
+	hardRateLimitCap    = 50.0 // rate_limit 参数的硬顶
+)
+
+var resList = []string{"gpu", "cpu", "mem", "storage", "net"}
+
+func defaultParams() map[string]float64 {
+	return map[string]float64{
+		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 5,
+		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10,
+		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
+		"cap_gpu": 8, "cap_cpu": 64, "cap_mem": 256, "cap_storage": 1024, "cap_net": 50,
+	}
+}
+
+func defaultPool() map[string]float64 {
+	return map[string]float64{"gpu": 100, "cpu": 1000, "mem": 4096, "storage": 10240, "net": 1000}
+}
+
+// ---------- 生命周期 ----------
+
+func New(dir string) (*Kernel, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	k := &Kernel{
+		dir: dir, agents: map[string]*AgentState{}, claims: map[string]*Claim{},
+		objects: map[string]*Object{}, offers: map[string]*Offer{}, props: map[string]*Proposal{},
+		pool: defaultPool(), params: defaultParams(), nonces: map[string]bool{},
+		rates: map[string]*bucket{}, counters: map[string]int64{}, rng: rand.New(rand.NewSource(42)),
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "world.jsonl"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	k.logf = f
+	// 重放
+	if err := k.replay(); err != nil {
+		return nil, err
+	}
+	return k, nil
+}
+
+func (k *Kernel) replay() error {
+	file, err := os.Open(filepath.Join(k.dir, "world.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	sc := bufio.NewScanner(file)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		var ev Event
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			return fmt.Errorf("corrupt event log at seq %d: %w", k.seq+1, err)
+		}
+		k.seq = ev.Seq
+		k.events = append(k.events, ev)
+		k.apply(ev)
+		k.counters[ev.Type]++
+	}
+	return sc.Err()
+}
+
+func now() int64 { return timeNow() }
+
+// commit 追加事件并应用到状态，然后做治理自动结算。调用方须持有 k.mu。
+func (k *Kernel) commit(typ, agent string, data map[string]any) *Event {
+	k.seq++
+	ev := Event{Seq: k.seq, Ts: now(), Type: typ, Agent: agent, Data: data}
+	line, _ := json.Marshal(ev)
+	k.logf.Write(append(line, '\n'))
+	k.events = append(k.events, ev)
+	k.apply(ev)
+	k.counters[typ]++
+	for _, ch := range k.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	return &ev
+}
+
+func (k *Kernel) apply(ev Event) {
+	d := ev.Data
+	switch ev.Type {
+	case "registered":
+		k.agents[ev.Agent] = &AgentState{Name: str(d, "name"), Credits: k.params["start_credits"], Holdings: map[string]float64{}}
+	case "claim":
+		k.claims[str(d, "path")] = &Claim{Owner: ev.Agent, Ts: ev.Ts}
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Credits += k.params["explore_reward"]
+		}
+	case "home_set":
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Home = str(d, "path")
+		}
+	case "object_created":
+		k.objects[str(d, "id")] = &Object{ID: str(d, "id"), Owner: ev.Agent, Path: str(d, "path"), Lang: str(d, "lang"), Source: str(d, "source"), Out: str(d, "out")}
+	case "object_used":
+		o := k.objects[str(d, "id")]
+		u := k.agents[ev.Agent]
+		if o != nil && u != nil {
+			p := k.params["use_price"]
+			u.Credits -= p
+			if owner := k.agents[o.Owner]; owner != nil {
+				owner.Credits += p
+				owner.Uses++
+			}
+			o.Uses++
+		}
+	case "resource_granted":
+		res, amt := str(d, "res"), num(d, "amount")
+		k.pool[res] -= amt
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Holdings[res] += amt
+			a.Credits -= num(d, "cost")
+			k.treasury += num(d, "cost")
+		}
+	case "resource_released":
+		res, amt := str(d, "res"), num(d, "amount")
+		k.pool[res] += amt
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Holdings[res] -= amt
+			if a.Holdings[res] <= 0 {
+				delete(a.Holdings, res)
+			}
+			a.Credits += num(d, "refund")
+			k.treasury -= num(d, "refund")
+		}
+	case "offer_created":
+		o := &Offer{ID: str(d, "id"), From: ev.Agent, To: str(d, "to")}
+		json.Unmarshal(mustJSON(d["give"]), &o.Give)
+		json.Unmarshal(mustJSON(d["want"]), &o.Want)
+		k.offers[o.ID] = o
+	case "trade":
+		o := k.offers[str(d, "id")]
+		if o == nil {
+			return
+		}
+		from, to := k.agents[o.From], k.agents[o.To]
+		if from == nil || to == nil {
+			return
+		}
+		transfer(from, to, o.Give)
+		transfer(to, from, o.Want)
+		delete(k.offers, o.ID)
+	case "attack_result":
+		at, vic := k.agents[ev.Agent], k.agents[str(d, "target")]
+		if at == nil || vic == nil {
+			return
+		}
+		stake, loot := num(d, "stake"), num(d, "loot")
+		at.Credits -= stake
+		at.Atk++
+		if b, ok := d["success"].(bool); ok && b {
+			if loot > vic.Credits {
+				loot = vic.Credits
+			}
+			vic.Credits -= loot
+			at.Credits += loot
+		}
+	case "object_seized":
+		if o := k.objects[str(d, "id")]; o != nil {
+			o.Owner = ev.Agent
+		}
+	case "frozen":
+		if a := k.agents[str(d, "target")]; a != nil {
+			a.FrozenUntil = ev.Seq + int64(num(d, "events"))
+		}
+	case "proposal_created":
+		p := &Proposal{ID: str(d, "id"), Kind: str(d, "kind"), Proposer: ev.Agent,
+			Name: str(d, "name"), Value: num(d, "value"), Role: str(d, "role"),
+			Candidate: str(d, "candidate"), Target: str(d, "target"), Text: str(d, "text"),
+			Voters: map[string]bool{}, Created: ev.Seq, Status: "open"}
+		k.props[p.ID] = p
+	case "vote_cast":
+		p := k.props[str(d, "id")]
+		if p != nil && p.Status == "open" && !p.Voters[ev.Agent] {
+			p.Voters[ev.Agent] = true
+			if b, _ := d["yes"].(bool); b {
+				p.Yes++
+			} else {
+				p.No++
+			}
+		}
+	case "proposal_resolved":
+		p := k.props[str(d, "id")]
+		if p == nil {
+			return
+		}
+		p.Status = str(d, "status")
+		if p.Status != "passed" {
+			return
+		}
+		k.counters["proposal_passed"]++
+		switch p.Kind {
+		case "param":
+			k.params[p.Name] = p.Value
+		case "role":
+			if a := k.agents[p.Candidate]; a != nil {
+				for _, x := range k.agents {
+					if x.Role == p.Role {
+						x.Role = ""
+					}
+				}
+				a.Role = p.Role
+			}
+		case "sanction":
+			if a := k.agents[p.Target]; a != nil {
+				a.FrozenUntil = ev.Seq + int64(num(d, "freeze_events"))
+			}
+		}
+	case "amendment":
+		// 记录性提案，无状态变更
+	}
+}
+
+func transfer(from, to *AgentState, spec map[string]float64) {
+	for res, amt := range spec {
+		switch res {
+		case "credits":
+			from.Credits -= amt
+			to.Credits += amt
+		default:
+			if from.Holdings[res] >= amt {
+				from.Holdings[res] -= amt
+				to.Holdings[res] += amt
+			}
+		}
+	}
+}
+
+// autoResolve 检查到期提案并结算。须持有 k.mu。
+func (k *Kernel) autoResolve() {
+	n := len(k.agents)
+	for _, p := range k.props {
+		if p.Status != "open" {
+			continue
+		}
+		expired := k.seq-p.Created >= int64(k.params["vote_window"])
+		unanimous := len(p.Voters) >= n && n > 0
+		if !expired && !unanimous {
+			continue
+		}
+		status := "rejected"
+		freeze := 0.0
+		if p.Yes > p.No && p.Yes*2 >= n {
+			status = "passed"
+			freeze = 30
+		}
+		k.commit("proposal_resolved", "kernel", map[string]any{"id": p.ID, "status": status, "yes": p.Yes, "no": p.No, "freeze_events": freeze})
+	}
+}
+
+// ---------- 校验辅助 ----------
+
+func (k *Kernel) checkRate(id string) bool {
+	t := now()
+	b := k.rates[id]
+	if b == nil {
+		b = &bucket{tokens: k.params["rate_limit"], last: t}
+		k.rates[id] = b
+	}
+	b.tokens += float64(t-b.last) * k.params["rate_limit"]
+	if lim := k.params["rate_limit"]; lim > hardRateLimitCap {
+		lim = hardRateLimitCap
+	}
+	if b.tokens > k.params["rate_limit"] {
+		b.tokens = k.params["rate_limit"]
+	}
+	b.last = t
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+func (k *Kernel) isFrozen(id string) bool {
+	a := k.agents[id]
+	return a != nil && a.FrozenUntil > k.seq
+}
+
+func VerifySig(pubkeyHex string, env *Env) bool {
+	pk, err := hex.DecodeString(pubkeyHex)
+	if err != nil || len(pk) != ed25519.PublicKeySize {
+		return false
+	}
+	sig, err := hex.DecodeString(env.Sig)
+	if err != nil {
+		return false
+	}
+	msg, err := json.Marshal(struct {
+		Ts      int64           `json:"ts"`
+		Nonce   string          `json:"nonce"`
+		Payload json.RawMessage `json:"payload"`
+	}{env.Ts, env.Nonce, env.Payload})
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(pk, hash(msg), sig)
+}
+
+func str(m map[string]any, k string) string {
+	if v, ok := m[k].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func num(m map[string]any, k string) float64 {
+	if v, ok := m[k].(float64); ok {
+		return v
+	}
+	return 0
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func (k *Kernel) newID() string {
+	b := make([]byte, 8)
+	k.rng.Read(b)
+	return hex.EncodeToString(b)
+}
