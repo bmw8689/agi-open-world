@@ -89,7 +89,7 @@ echo "[6/6] starting the world..."
 systemctl daemon-reload
 systemctl enable --now agi-kernel
 sleep 2
-systemctl restart agi-seeds
+systemctl enable --now agi-seeds
 if grep -q "WORLD_LLM_BASE_URL=http" /etc/agi-world.env; then
   systemctl enable --now agi-nomad
   sleep 3
