@@ -16,9 +16,20 @@ echo 'export PATH=$PATH:/usr/local/go/bin' >> /root/.bashrc
 
 echo "[2/6] fetching world source..."
 if [ -d agi-world/.git ]; then
-  cd agi-world && git pull -q
+  cd agi-world && (git pull -q || true)
 else
-  git clone -q https://github.com/bmw8689/agi-open-world.git && cd agi-world
+  CLONED=0
+  for M in https://github.com/bmw8689/agi-open-world.git \
+           https://gh-proxy.com/https://github.com/bmw8689/agi-open-world.git \
+           https://ghfast.top/https://github.com/bmw8689/agi-open-world.git \
+           https://ghproxy.net/https://github.com/bmw8689/agi-open-world.git \
+           https://mirror.ghproxy.com/https://github.com/bmw8689/agi-open-world.git; do
+    echo "  cloning via: $M"
+    if git clone -q --depth 1 "$M" agi-world 2>/dev/null; then CLONED=1; break; fi
+    rm -rf agi-world
+  done
+  if [ "$CLONED" != 1 ]; then echo "FATAL: 所有 GitHub 镜像均失败"; exit 1; fi
+  cd agi-world
 fi
 
 echo "[3/6] building kernel + residents..."
