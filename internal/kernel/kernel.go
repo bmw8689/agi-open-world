@@ -37,7 +37,8 @@ type AgentState struct {
 	Home        string             `json:"home"`
 	Role        string             `json:"role"`
 	FrozenUntil int64              `json:"frozen_until"`
-	Uses        int                `json:"uses"`   // 造物被调用次数
+	LastAct     int64              `json:"last_act"` // 最近一次写行为事件序号（闲置判定依据）
+	Uses        int                `json:"uses"`    // 造物被调用次数
 	Atk         int                `json:"attacks"` // 发起攻击次数
 }
 
@@ -112,7 +113,7 @@ type Kernel struct {
 var mutableParams = map[string]bool{
 	"start_credits": true, "use_price": true, "upkeep_rate": true,
 	"explore_reward": true, "attack_defense_factor": true,
-	"vote_window": true, "rate_limit": true,
+	"vote_window": true, "rate_limit": true, "idle_threshold": true,
 	"price_gpu": true, "price_cpu": true, "price_mem": true, "price_storage": true, "price_net": true,
 	"cap_gpu": true, "cap_cpu": true, "cap_mem": true, "cap_storage": true, "cap_net": true,
 }
@@ -130,7 +131,7 @@ var resList = []string{"gpu", "cpu", "mem", "storage", "net"}
 func defaultParams() map[string]float64 {
 	return map[string]float64{
 		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 5,
-		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10,
+		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10, "idle_threshold": 120,
 		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
 		"cap_gpu": 8, "cap_cpu": 64, "cap_mem": 256, "cap_storage": 1024, "cap_net": 50,
 	}

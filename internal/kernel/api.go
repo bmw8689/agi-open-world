@@ -276,6 +276,30 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			n = 30
 		}
 		ev = k.commit("frozen", id, map[string]any{"target": target, "events": n})
+	case "reclaim":
+		// 维护岗唯一资源类权限：回收闲置持有，维持数据中心资源池水位。
+		// 只能作用于"闲置"这一基础设施状态，不能干预居民行为本身。
+		if k.agents[id].Role != "steward" {
+			err = "requires steward role"
+			break
+		}
+		target := str(p, "target")
+		t := k.agents[target]
+		if t == nil || target == id {
+			err = "unknown target"
+			break
+		}
+		if k.seq-t.LastAct < int64(k.params["idle_threshold"]) {
+			err = "target is not idle"
+			break
+		}
+		for res, amt := range t.Holdings {
+			if amt > 0 {
+				refund := amt * k.params["price_"+res] * 0.5
+				k.commit("resource_released", target, map[string]any{"res": res, "amount": amt, "refund": refund, "reclaimed_by": id})
+			}
+		}
+		ev = k.commit("reclaim", id, map[string]any{"target": target})
 	case "release":
 		res := str(p, "res")
 		amt := num(p, "amount")
@@ -294,6 +318,7 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 持有资源的管理费（稀缺性来源）
+	k.agents[id].LastAct = k.seq
 	k.chargeUpkeep(id)
 	k.autoResolve()
 	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq})
@@ -368,6 +393,7 @@ func (k *Kernel) hSubmit(w http.ResponseWriter, r *http.Request) {
 	oid := k.newID()
 	k.claims[p.Path] = &Claim{Owner: id, Ts: now()}
 	ev := k.commit("object_created", id, map[string]any{"id": oid, "path": p.Path, "lang": p.Lang, "source": p.Source, "out": out, "ran": ran})
+	k.agents[id].LastAct = k.seq
 	k.autoResolve()
 	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"object": oid, "output": out, "executed": ran}})
 }
@@ -431,6 +457,7 @@ func (k *Kernel) hResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev = k.commit("resource_granted", id, map[string]any{"res": p.Res, "amount": p.Amount, "cost": cost})
+	k.agents[id].LastAct = k.seq
 	k.chargeUpkeep(id)
 	k.autoResolve()
 	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"holdings": a.Holdings, "credits": a.Credits}})
@@ -470,7 +497,7 @@ func (k *Kernel) hPropose(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "role":
-		if p.Role != "security" && p.Role != "auditor" && p.Role != "arbiter" {
+		if p.Role != "security" && p.Role != "auditor" && p.Role != "arbiter" && p.Role != "steward" {
 			writeJSON(w, 400, reply{Err: "unknown role"})
 			return
 		}
@@ -578,8 +605,14 @@ func (k *Kernel) metricsLocked() map[string]any {
 		}
 	}
 	granted := k.counters["resource_granted"] + k.counters["resource_released"]
+	usage := map[string]float64{}
+	for res, total := range defaultPool() {
+		usage[res] = 1 - k.pool[res]/total
+	}
 	return map[string]any{
 		"seq": k.seq,
+		"pool_usage": usage,
+		"reclaims": k.counters["reclaim"],
 		"events_total": k.seq,
 		"agents": len(k.agents),
 		"homes": homes,

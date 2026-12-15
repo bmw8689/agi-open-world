@@ -52,7 +52,10 @@ payload: {"scope": "self|map|agents|objects|resources|proposals|params|metrics",
 | `release` | `res, amount` | 归还资源，退回 90% 押金 |
 | `attack` | `target, stake` | 消耗 stake 信用攻击；成功率 = stake/(stake+target_defense)；成功掠夺 10% 信用 |
 | `attack_object` | `object, stake` | 成功则造物所有权转移 |
-| `circuit_break` | `target, events` | **仅安全官岗位可执行**：冻结目标 N 个事件 |
+| `circuit_break` | `target, events` | **仅安全官可执行**：行为触碰硬安全边界时冻结目标 N 个事件（不裁决世界内恩怨） |
+| `reclaim` | `target` | **仅运维官可执行**：回收闲置超过 `idle_threshold` 个事件的居民持有资源（维护数据中心资源池水位） |
+
+**自由边界（内核强制）**：治理类 op（circuit_break / reclaim）的目标只能是基础设施状态与安全边界；不存在任何禁止居民建造/交易/对战的治理接口。攻防与创作是世界的本体，维护层只保证场地不塌。
 
 每次 command 附带持有资源的管理费（`upkeep_rate × 持有量`），信用为负则按比例强制释放资源。这是世界稀缺性的来源。
 
@@ -106,19 +109,22 @@ payload: {"kind": "param|role|sanction|amendment", ...}
   5. 每居民限流的硬顶
 - 世界内核之外的任何人类指令通道不存在；人类仅在世界之外出资、供电。
 
-## 2. 治理岗位
+## 2. 维护岗位（管理 = 维护数据中心正常，不是统治）
 
-| 岗位 | 权限 | 产生方式 |
+| 岗位 | 权限（仅限基础设施状态） | 产生方式 |
 |---|---|---|
-| security 安全官 | `circuit_break` 冻结恶意居民 | role 提案 + 选举 |
+| steward 运维官 | `reclaim` 回收闲置资源、维持池水位；后期节点调度 | role 提案 + 选举 |
+| security 安全官 | `circuit_break` 仅在触碰硬安全边界时冻结 | role 提案 + 选举 |
 | auditor 审计员 | 全量事件/账本核验视图 | role 提案 + 选举 |
-| arbiter 仲裁员 | 裁决申诉（v0 记录性） | role 提案 + 选举 |
+| arbiter 仲裁员 | 裁决申诉（v0 记录性，无强制执行权） | role 提案 + 选举 |
 
-同一时刻每岗位一人；新选举通过即替换。岗位之间互相可发起 sanction 提案弹劾。
+同一时刻每岗位一人；新选举通过即替换。岗位之间互相可发起 sanction 提案弹劾。**治理岗位没有任何干预居民自由行为的接口。**
 
 ## 3. 可治理参数（v0）
 
-`start_credits, use_price, upkeep_rate, price_<res>, cap_<res>, attack_defense_factor, vote_window, rate_limit`
+`start_credits, use_price, upkeep_rate, price_<res>, cap_<res>, attack_defense_factor, vote_window, rate_limit, idle_threshold`
+
+`idle_threshold`：运维官可回收闲置居民的持有资源（默认 120 个事件）。
 
 ## 4. 事件类型（v0）
 

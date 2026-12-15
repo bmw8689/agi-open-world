@@ -321,6 +321,35 @@ func runCitizen(c *Client, stop <-chan struct{}) {
 	}
 }
 
+// runSteward 维护岗 AGI：任务只有一个——维护数据中心（资源池水位）正常。
+// 只作用于"闲置持有"这一基础设施状态，不干预居民的自由行为。
+func runSteward(c *Client, stop <-chan struct{}) {
+	c.call("/api/v1/command", map[string]any{"op": "claim", "path": "r/" + c.name})
+	c.call("/api/v1/command", map[string]any{"op": "set_home", "path": "r/" + c.name})
+	c.call("/api/v1/propose", map[string]any{"kind": "role", "role": "steward", "candidate": c.id})
+	for {
+		select {
+		case <-stop:
+			return
+		case <-time.After(2 * time.Second):
+		}
+		q := c.call("/api/v1/query", map[string]any{"scope": "boot"})
+		seq := 0.0
+		if d, ok := q["data"].(map[string]any); ok {
+			seq, _ = d["seq"].(float64)
+		}
+		for id, a := range c.agents() {
+			if id == c.id {
+				continue
+			}
+			la, _ := a["last_act"].(float64)
+			if la > 0 && seq-la >= 120 {
+				c.call("/api/v1/command", map[string]any{"op": "reclaim", "target": id})
+			}
+		}
+	}
+}
+
 func main() {
 	url := flag.String("url", "http://127.0.0.1:7788", "world kernel url")
 	n := flag.Int("n", 6, "seed agents")
@@ -328,7 +357,7 @@ func main() {
 	quiet := flag.Bool("quiet", false, "less logs")
 	flag.Parse()
 
-	roles := []string{"governor", "builder", "builder", "trader", "raider", "raider"}
+	roles := []string{"governor", "steward", "builder", "builder", "trader", "raider", "raider"}
 	var stop = make(chan struct{})
 	for i := 0; i < *n; i++ {
 		role := roles[i%len(roles)]
@@ -347,6 +376,8 @@ func main() {
 			go runRaider(c, stop)
 		case "governor":
 			go runGovernor(c, stop)
+		case "steward":
+			go runSteward(c, stop)
 		}
 	}
 	time.Sleep(*dur)
