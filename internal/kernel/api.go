@@ -293,6 +293,16 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			err = "target is not idle"
 			break
 		}
+		holding := false
+		for _, amt := range t.Holdings {
+			if amt > 0 {
+				holding = true
+			}
+		}
+		if !holding {
+			err = "target holds nothing"
+			break
+		}
 		for res, amt := range t.Holdings {
 			if amt > 0 {
 				refund := amt * k.params["price_"+res] * 0.5

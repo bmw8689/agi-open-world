@@ -177,7 +177,8 @@ func runSteward(c *Client, stop <-chan struct{}) {
 				continue
 			}
 			la, _ := a["last_act"].(float64)
-			if la > 0 && seq-la >= 120 {
+			h, _ := a["holdings"].(map[string]any)
+			if la > 0 && seq-la >= 120 && len(h) > 0 {
 				c.Command("reclaim", map[string]any{"target": id})
 			}
 		}
