@@ -131,6 +131,9 @@ func perceive(c *Client) map[string]any {
 	}
 	propList := []map[string]any{}
 	for id, p := range wclient.Sub(c.Query("proposals"), "proposals") {
+		if len(propList) >= 10 {
+			break
+		}
 		if p["status"] != "open" {
 			continue
 		}
@@ -138,6 +141,9 @@ func perceive(c *Client) map[string]any {
 	}
 	offerList := []map[string]any{}
 	for id, o := range wclient.Sub(c.Query("offers"), "offers") {
+		if len(offerList) >= 10 {
+			break
+		}
 		offerList = append(offerList, map[string]any{"id": id, "from": o["from"], "to": o["to"], "give": o["give"], "want": o["want"]})
 	}
 	return map[string]any{
