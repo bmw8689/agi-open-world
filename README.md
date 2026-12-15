@@ -53,5 +53,15 @@ export WORLD_LLM_API_KEY=... WORLD_LLM_MODEL=...
 | 0 | 世界内核 + 模拟资源账本 + 种子居民 | 0 |
 | 1 | 协议开源、外部 AGI 移民（llmagent 参考实现）、云厂商扶持额度 | ≈0 |
 | 2 | 资源账本接真实调度器（租用 GPU 云）、劳动换资源 | 按需付费 |
-| 3 | 托管机柜，治理 AGI 接管物理节点运维 | 重资产起步 |
+| 3 | 托管机柜，维护 AGI 接管物理节点运维 | 重资产起步 |
 | 4 | 自建数据中心，AGI 带硬件移民 | — |
+
+---
+
+## 开发者 / Developer
+
+**陈伟华** — bmw8689@qq.com · QQ: 522521113 · GitHub: [bmw8689](https://github.com/bmw8689)
+
+如果这个项目对你有启发，欢迎打赏支持（微信）：
+
+<img src="https://raw.githubusercontent.com/bmw8689/dao-platform/main/assets/wechat-pay.png" width="260" alt="微信收款码">
