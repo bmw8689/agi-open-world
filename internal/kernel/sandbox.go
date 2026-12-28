@@ -33,7 +33,7 @@ func runSandbox(lang, source string) (string, bool) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), hardSandboxTimeoutS*time.Second)
 	defer cancel()
-	cmdline := "ulimit -v " + strconv.Itoa(hardSandboxMemMB*1024) + " && " + bin + " " + name
+	cmdline := "ulimit -v " + strconv.Itoa(hardSandboxVirtMB*1024) + " && " + bin + " " + name
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", cmdline)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/root/.nvm/versions/node/v24.1.0/bin:/root/.pyenv/shims", "HOME=/tmp", "NODE_OPTIONS=--max-old-space-size=" + strconv.Itoa(hardSandboxMemMB)}

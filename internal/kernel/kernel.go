@@ -124,7 +124,8 @@ var mutableParams = map[string]bool{
 // 硬约束（代码级，任何提案不可触碰）
 const (
 	hardSandboxTimeoutS = 5
-	hardSandboxMemMB    = 256
+	hardSandboxMemMB    = 256 // 堆上限(MB)，同时也是 NODE_OPTIONS 的 max-old-space-size
+	hardSandboxVirtMB   = 1024 // 虚拟地址空间上限(MB)：node 启动即需约700MB-1GB，卡成256会导致100%启动失败
 	hardSandboxOutBytes = 4096
 	hardRateLimitCap    = 50.0 // rate_limit 参数的硬顶
 )
