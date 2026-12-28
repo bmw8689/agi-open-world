@@ -40,6 +40,7 @@ type AgentState struct {
 	LastAct     int64              `json:"last_act"` // 最近一次写行为事件序号（闲置判定依据）
 	Uses        int                `json:"uses"`    // 造物被调用次数
 	Atk         int                `json:"attacks"` // 发起攻击次数
+	Bankrupts   int                `json:"bankrupts"` // 破产清算次数（干不出被验收产物就被淘汰的证据）
 }
 
 type Claim struct {
@@ -47,6 +48,8 @@ type Claim struct {
 	Ts    int64  `json:"ts"`
 }
 
+// Accepted 表示该产物是否通过了硬性验收（沙箱跑通且产出非空输出）。
+// 世界只对通过验收的产物付信用——这是唯一的正反馈来源。
 type Object struct {
 	ID     string `json:"id"`
 	Owner  string `json:"owner"`
@@ -55,6 +58,7 @@ type Object struct {
 	Source string `json:"source"`
 	Uses   int    `json:"uses"`
 	Out    string `json:"out"`
+	Accepted bool `json:"accepted"` // 是否通过硬验收
 }
 
 type Offer struct {
@@ -134,8 +138,9 @@ var resList = []string{"gpu", "cpu", "mem", "storage", "net"}
 
 func defaultParams() map[string]float64 {
 	return map[string]float64{
-		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 5,
+		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 5,
 		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10, "idle_threshold": 120,
+		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1,
 		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
 		"cap_gpu": 8, "cap_cpu": 64, "cap_mem": 256, "cap_storage": 1024, "cap_net": 50,
 	}
@@ -184,7 +189,7 @@ func (k *Kernel) replay() error {
 			return fmt.Errorf("corrupt event log at seq %d: %w", k.seq+1, err)
 		}
 		k.seq = ev.Seq
-		k.events = append(k.events, ev)
+		k.pushEvent(ev)
 		k.apply(ev)
 		k.counters[ev.Type]++
 	}
@@ -193,13 +198,30 @@ func (k *Kernel) replay() error {
 
 func now() int64 { return timeNow() }
 
+// eventsKeep 内存里只保留最近 N 条事件（供 /events 追尾与订阅）。
+// 历史全量靠 world.jsonl 重放，不需要常驻内存：曾经把 318227 条事件的
+// 源码与输出全留在内存里，RSS 762MB 并在几天内把机器打到 OOM。
+const eventsKeep = 2000
+
+func (k *Kernel) pushEvent(ev Event) {
+	k.events = append(k.events, ev)
+	if len(k.events) > eventsKeep {
+		k.events = k.events[len(k.events)-eventsKeep:]
+	}
+	if cap(k.events) > 4*eventsKeep {
+		trimmed := make([]Event, len(k.events))
+		copy(trimmed, k.events)
+		k.events = trimmed
+	}
+}
+
 // commit 追加事件并应用到状态，然后做治理自动结算。调用方须持有 k.mu。
 func (k *Kernel) commit(typ, agent string, data map[string]any) *Event {
 	k.seq++
 	ev := Event{Seq: k.seq, Ts: now(), Type: typ, Agent: agent, Data: data}
 	line, _ := json.Marshal(ev)
 	k.logf.Write(append(line, '\n'))
-	k.events = append(k.events, ev)
+	k.pushEvent(ev)
 	k.apply(ev)
 	k.counters[typ]++
 	for _, ch := range k.subs {
@@ -227,6 +249,28 @@ func (k *Kernel) apply(ev Event) {
 		}
 	case "object_created":
 		k.objects[str(d, "id")] = &Object{ID: str(d, "id"), Owner: ev.Agent, Path: str(d, "path"), Lang: str(d, "lang"), Source: str(d, "source"), Out: str(d, "out")}
+	case "artifact_accepted":
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Credits += num(d, "reward") - num(d, "fee")
+			o := k.objects[str(d, "id")]
+			if o != nil {
+				o.Accepted = true
+			}
+		}
+	case "artifact_rejected":
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Credits -= num(d, "penalty") + num(d, "fee")
+			o := k.objects[str(d, "id")]
+			if o != nil {
+				o.Accepted = false
+			}
+		}
+	case "bankrupt":
+		if a := k.agents[ev.Agent]; a != nil {
+			// 债务清零 + 一次性重启金：破产是重罚，不是永久死亡（否则新人无路可走）
+			a.Credits = k.params["welfare"]
+			a.Bankrupts++
+		}
 	case "object_used":
 		o := k.objects[str(d, "id")]
 		u := k.agents[ev.Agent]

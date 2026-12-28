@@ -19,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ type LLM struct {
 	http             *http.Client
 }
 
-func (l *LLM) decide(snapshot map[string]any) ([]map[string]any, string) {
+func (l *LLM) decide(snapshot map[string]any) ([]map[string]any, string, string) {
 	userJSON, _ := json.Marshal(snapshot)
 	reqBody, _ := json.Marshal(map[string]any{
 		"model":    l.model,
@@ -56,13 +57,13 @@ func (l *LLM) decide(snapshot map[string]any) ([]map[string]any, string) {
 	})
 	req, err := http.NewRequest("POST", strings.TrimRight(l.base, "/")+"/chat/completions", bytes.NewReader(reqBody))
 	if err != nil {
-		return nil, err.Error()
+		return nil, "", err.Error()
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+l.key)
 	resp, err := l.http.Do(req)
 	if err != nil {
-		return nil, err.Error()
+		return nil, "", err.Error()
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
@@ -77,14 +78,14 @@ func (l *LLM) decide(snapshot map[string]any) ([]map[string]any, string) {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, "bad llm response: " + truncate(string(b), 200)
+		return nil, "", "bad llm response: " + truncate(string(b), 200)
 	}
 	if len(out.Choices) == 0 {
 		msg := "no choices"
 		if out.Error != nil {
 			msg = out.Error.Message
 		}
-		return nil, msg
+		return nil, "", msg
 	}
 	content := strings.TrimSpace(out.Choices[0].Message.Content)
 	content = strings.TrimPrefix(content, "```json")
@@ -95,9 +96,9 @@ func (l *LLM) decide(snapshot map[string]any) ([]map[string]any, string) {
 		Actions []map[string]any `json:"actions"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(content)), &decision); err != nil {
-		return nil, "unparseable decision: " + truncate(content, 200)
+		return nil, "", "unparseable decision: " + truncate(content, 200)
 	}
-	return decision.Actions, decision.Thought
+	return decision.Actions, decision.Thought, ""
 }
 
 func truncate(s string, n int) string {
@@ -186,11 +187,58 @@ func execute(c *Client, a map[string]any) map[string]any {
 
 type Client = wclient.Client
 
+// loadOrCreateKey 身份落盘：重启后沿用同一 pubkey，履历与信用不清零。
+func loadOrCreateKey(dir, name string) string {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Fatalf("keydir %s: %v", dir, err)
+	}
+	p := filepath.Join(dir, name+".key")
+	if b, err := os.ReadFile(p); err == nil {
+		if k := strings.TrimSpace(string(b)); k != "" {
+			return k
+		}
+	}
+	hexKey := wclient.New("", name).PrivHex()
+	if err := os.WriteFile(p, []byte(hexKey), 0o600); err != nil {
+		log.Fatalf("write key %s: %v", p, err)
+	}
+	return hexKey
+}
+
+func registerWithBackoff(c *Client) {
+	wait := 10 * time.Second
+	for {
+		if ok, err := c.Register(); ok {
+			return
+		} else if strings.Contains(err, "already registered") {
+			return // 身份已存在 = 恢复身份，等价成功
+		} else {
+			log.Printf("%s register failed(%v), retry in %v", c.Name, err, wait)
+		}
+		time.Sleep(wait)
+		if wait < 5*time.Minute {
+			wait *= 2
+		}
+	}
+}
+
+// isQuotaError 识别额度/限流类错误：这类错误重试没意义，只能退避。
+func isQuotaError(msg string) bool {
+	low := strings.ToLower(msg)
+	for _, k := range []string{"limit", "quota", "exceed", "rate", "429", "余额", "额度", "欠费"} {
+		if strings.Contains(low, k) {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	url := flag.String("url", "http://127.0.0.1:7788", "world kernel url")
 	name := flag.String("name", "llm-resident", "resident name")
 	dur := flag.Duration("duration", 5*time.Minute, "lifetime in the world")
 	interval := flag.Duration("interval", 6*time.Second, "decision cycle")
+	keyDir := flag.String("keydir", "/var/lib/agi-nomad", "resident identity dir (survives restart)")
 	flag.Parse()
 
 	base := os.Getenv("WORLD_LLM_BASE_URL")
@@ -201,17 +249,27 @@ func main() {
 	}
 	llm := &LLM{base: base, key: key, model: model, http: &http.Client{Timeout: 60 * time.Second}}
 
-	c := wclient.New(*url, *name)
-	if ok, err := c.Register(); !ok {
-		log.Fatalf("immigration failed: %v", err)
+	c, kerr := wclient.NewWithKey(*url, *name, loadOrCreateKey(*keyDir, *name))
+	if kerr != nil {
+		log.Fatalf("bad key: %v", kerr)
 	}
+	registerWithBackoff(c)
 	log.Printf("immigrated: %s id=%s... model=%s", c.Name, c.ID[:12], model)
 
 	deadline := time.Now().Add(*dur)
 	step := 0
 	for time.Now().Before(deadline) {
 		snapshot := perceive(c)
-		actions, thought := llm.decide(snapshot)
+		actions, thought, llmErr := llm.decide(snapshot)
+		if llmErr != "" {
+			wait := 30 * time.Second
+			if isQuotaError(llmErr) {
+				wait = 15 * time.Minute
+			}
+			log.Printf("step=%d llm_error=%q backoff=%v", step, truncate(llmErr, 120), wait)
+			time.Sleep(wait)
+			continue
+		}
 		results := []string{}
 		for _, a := range actions {
 			if len(results) >= 4 {

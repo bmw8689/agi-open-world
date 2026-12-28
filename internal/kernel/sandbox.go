@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -39,12 +40,24 @@ func runSandbox(lang, source string) (string, bool) {
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/root/.nvm/versions/node/v24.1.0/bin:/root/.pyenv/shims", "HOME=/tmp", "NODE_OPTIONS=--max-old-space-size=" + strconv.Itoa(hardSandboxMemMB)}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	out, _ := cmd.CombinedOutput()
+	// 关键：sh -c 会再 fork 出 node。只杀 sh 时 node 仍持有输出管道，
+	// cmd.Run 会永久阻塞（一个 while(true){} 就能卡死整个内核）。
+	// WaitDelay 兜底关闭管道，随后对整个进程组发 SIGKILL。
+	cmd.WaitDelay = 2 * time.Second
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	_ = cmd.Run()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	out := buf.Bytes()
 	if len(out) > hardSandboxOutBytes {
 		out = out[:hardSandboxOutBytes]
 	}
 	if ctx.Err() != nil {
-		return string(out) + "\n[killed: timeout]", true
+		// 超时被杀 = 未完成，不算通过验收（曾经误判为 true，使无限循环的产物也能拿信用）。
+		return string(out) + "\n[killed: timeout]", false
 	}
 	return string(out), cmd.ProcessState != nil && cmd.ProcessState.Success()
 }

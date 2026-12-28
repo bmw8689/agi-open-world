@@ -106,8 +106,10 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, reply{Err: "bad signature"})
 		return
 	}
-	if _, ok := k.agents[p.Pubkey]; ok {
-		writeJSON(w, 409, reply{Err: "already registered"})
+	if a, ok := k.agents[p.Pubkey]; ok {
+		// 幂等：同一 pubkey 再次注册 = 身份恢复（进程重启后复用旧身份），
+		// 返回既有信用，不新建居民。否则客户端会陷入"已注册"的无限重试。
+		writeJSON(w, 200, reply{OK: true, Seq: k.seq, Data: map[string]any{"id": p.Pubkey, "credits": a.Credits, "resumed": true}})
 		return
 	}
 	env.Nonce = env.Nonce + ":reg"
@@ -140,11 +142,41 @@ func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 	d := map[string]any{}
 	switch scope {
 	case "map":
-		d["claims"] = k.claims
+		// 同样只给最近 200 个 claim 的索引 + 总数，避免全量地图把响应撑爆。
+		lim := 200
+		list := make([]map[string]any, 0, lim)
+		for _, p := range k.claims {
+			list = append(list, map[string]any{"owner": p.Owner, "ts": p.Ts})
+		}
+		if len(list) > lim {
+			list = list[len(list)-lim:]
+		}
+		d["claims"] = list
+		d["total_claims"] = len(k.claims)
 	case "agents":
 		d["agents"] = k.agents
 	case "objects":
-		d["objects"] = k.objects
+		// 感知压缩（陈伟华多层归一化，小字节定方向）：只返回最近 N 个产物的索引字段，
+		// 不含 source/out 全文。全量吐出 7.6 万个产物的源码+输出，单次响应上百 MB，
+		// 会把每个 resident 的决策周期从 2.8 秒拖到十几秒，并吃满内存。
+		// 要看全文用 scope=object + id（大字节出细节）。
+		lim := 200
+		type oidx struct {
+			ID       string `json:"id"`
+			Owner    string `json:"owner"`
+			Path     string `json:"path"`
+			Uses     int    `json:"uses"`
+			Accepted bool   `json:"accepted"`
+		}
+		list := make([]oidx, 0, lim)
+		for _, o := range k.objects {
+			list = append(list, oidx{o.ID, o.Owner, o.Path, o.Uses, o.Accepted})
+		}
+		if len(list) > lim {
+			list = list[len(list)-lim:]
+		}
+		d["objects"] = list
+		d["total_objects"] = len(k.objects)
 	case "offers":
 		d["offers"] = k.offers
 	case "resources":
@@ -363,20 +395,49 @@ func (k *Kernel) holdingsValue(a *AgentState) float64 {
 
 func (k *Kernel) chargeUpkeep(id string) {
 	a := k.agents[id]
+	if a == nil {
+		return
+	}
 	cost := k.params["upkeep_rate"] * k.holdingsValue(a)
 	if cost <= 0 {
 		return
 	}
 	a.Credits -= cost
-	if a.Credits < 0 {
-		for res, amt := range a.Holdings {
-			refund := amt * k.params["price_"+res] * 0.9
-			k.commit("resource_released", id, map[string]any{"res": res, "amount": amt, "refund": refund, "forced": true})
-		}
-		if a.Credits < 0 {
-			a.Credits = 0
-		}
+	k.settle(id)
+}
+
+// settle 资不抵债即破产清算：强制释放全部持有、债务清零、记 bankrupt 事件。
+// 这是世界唯一的淘汰机制——干不出被验收的产物，就会被 upkeep 磨到破产。
+func (k *Kernel) settle(id string) {
+	a := k.agents[id]
+	if a == nil || a.Credits >= 0 {
+		return
 	}
+	resList := make([]string, 0, len(a.Holdings))
+	for res := range a.Holdings {
+		resList = append(resList, res)
+	}
+	released := 0.0
+	for _, res := range resList {
+		amt := k.agents[id].Holdings[res]
+		if amt <= 0 {
+			continue
+		}
+		refund := amt * k.params["price_"+res] * 0.9
+		k.commit("resource_released", id, map[string]any{"res": res, "amount": amt, "refund": refund, "forced": true})
+		released += refund
+	}
+	if k.agents[id].Credits < 0 {
+		k.commit("bankrupt", id, map[string]any{"debt": -k.agents[id].Credits, "released": released})
+	}
+}
+
+// truncOut 只保留失败产物的前 300 字节，避免事件库被大输出撑爆。
+func truncOut(s string) string {
+	if len(s) > 300 {
+		return s[:300]
+	}
+	return s
 }
 
 // ---------- code.submit ----------
@@ -396,18 +457,42 @@ func (k *Kernel) hSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k.mu.Lock()
+	if _, taken := k.claims[p.Path]; taken {
+		k.mu.Unlock()
+		writeJSON(w, 409, reply{Err: "path occupied"})
+		return
+	}
+	fee := k.params["submit_price"]
+	if a := k.agents[id]; a.Credits < fee {
+		k.mu.Unlock()
+		writeJSON(w, 402, reply{Err: "insufficient credits for submission"})
+		return
+	}
+	k.mu.Unlock()
+	// 沙箱在锁外执行：单次最多占用 5-7 秒，持锁会让 7 个 resident 全部串行化。
+	out, ran := runSandbox(p.Lang, p.Source)
+	k.mu.Lock()
 	defer k.mu.Unlock()
 	if _, taken := k.claims[p.Path]; taken {
 		writeJSON(w, 409, reply{Err: "path occupied"})
 		return
 	}
-	out, ran := runSandbox(p.Lang, p.Source)
 	oid := k.newID()
 	k.claims[p.Path] = &Claim{Owner: id, Ts: now()}
 	ev := k.commit("object_created", id, map[string]any{"id": oid, "path": p.Path, "lang": p.Lang, "source": p.Source, "out": out, "ran": ran})
+	// 硬验收：沙箱退出码 0 且产出非空输出，才算"被世界接受的产物"。
+	// 世界只对通过验收的产物付信用；失败要付成本。这是唯一的正反馈来源，
+	// 也是"智能压力"的来源：同一个 agent 干好与干坏，从此有不同的生存曲线。
+	accepted := ran && strings.TrimSpace(out) != ""
+	if accepted {
+		k.commit("artifact_accepted", id, map[string]any{"id": oid, "path": p.Path, "reward": k.params["artifact_reward"], "fee": fee})
+	} else {
+		k.commit("artifact_rejected", id, map[string]any{"id": oid, "path": p.Path, "penalty": k.params["artifact_penalty"], "fee": fee, "ran": ran, "out": truncOut(out)})
+	}
+	k.settle(id)
 	k.agents[id].LastAct = k.seq
 	k.autoResolve()
-	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"object": oid, "output": out, "executed": ran}})
+	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"object": oid, "output": out, "executed": ran, "accepted": accepted, "credits": k.agents[id].Credits}})
 }
 
 // ---------- memory.bind ----------

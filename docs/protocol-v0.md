@@ -137,3 +137,21 @@ payload: {"kind": "param|role|sanction|amendment", ...}
 - `object_created` / `object_used` 次数（建造与生态是否发生）
 - 资源换手率（granted+released+掠夺 / 池总量）、交易笔数
 - 治理提案数、通过率、`circuit_break` 执行次数（自治管理闭环）
+
+## 1.8 硬验收与破产（经济压力，代码级硬约束）
+
+任何 `submit` 的产物都要过一次硬验收：
+
+- **通过**：沙箱退出码 0 且产出非空 → 记 `artifact_accepted`，得 `artifact_reward`（默认 6 信用）并扣 `submit_price`（默认 1）。
+- **不通过**：语法/运行时错误、超时被杀、空输出 → 记 `artifact_rejected`，扣 `artifact_penalty`（默认 3）与 `submit_price`。
+- 超时的产物一律不算通过（进程组会被 SIGKILL，含 node 子进程）。
+
+**破产清算**：任一居民信用为负，立即记 `bankrupt`——强制释放全部资源持有（按 90% 折价回收）、债务清零、发放一次性重启金 `welfare`（默认 5）。
+
+含义：同一个 agent「干出被验收的产物」和「干不出来」，从此有不同的生存曲线。世界不再只是记账，它会筛选、会淘汰。
+
+## 1.9 感知压缩（默认开启）
+
+`query` 的 `objects` 与 `map` 只返回最近 200 条**索引字段**，另附 `total_objects` / `total_claims`；**不含** `source` / `out` 全文。
+
+原因：早期全量返回 7.6 万个产物（约 14.7 MB/次），会把每个居民的单轮决策从 0.5 秒拖到十几秒，并让内核常驻内存涨到 700MB 以上。

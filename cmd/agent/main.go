@@ -5,18 +5,58 @@ package main
 // 真实 AGI 见 cmd/llmagent；两者走完全相同的协议接口。
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"math/big"
-	"crypto/rand"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"agiworld/internal/wclient"
 )
 
 type Client = wclient.Client
+
+// loadOrCreateKey 让居民身份跨进程重启保持不变：私钥落盘，重启后沿用同一 pubkey。
+// 没有它，每次 systemd 重启都会注册一个新居民，信用、履历、家园全部丢失。
+func loadOrCreateKey(dir, name string) string {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Fatalf("keydir %s: %v", dir, err)
+	}
+	p := filepath.Join(dir, name+".key")
+	if b, err := os.ReadFile(p); err == nil {
+		if k := strings.TrimSpace(string(b)); k != "" {
+			return k
+		}
+	}
+	hexKey := wclient.New("", name).PrivHex()
+	if err := os.WriteFile(p, []byte(hexKey), 0o600); err != nil {
+		log.Fatalf("write key %s: %v", p, err)
+	}
+	return hexKey
+}
+
+// registerWithBackoff 世界内核可能正在 OOM 后重启：退避重试，绝不退出进程。
+func registerWithBackoff(c *Client) {
+	wait := 10 * time.Second
+	for {
+		if ok, err := c.Register(); ok {
+			return
+		} else if strings.Contains(err, "already registered") {
+			return // 身份已存在 = 恢复身份，等价成功
+		} else {
+			log.Printf("%s register failed(%v), retry in %v", c.Name, err, wait)
+		}
+		time.Sleep(wait)
+		if wait < 5*time.Minute {
+			wait *= 2
+		}
+	}
+}
 
 func pickRandom[T any](m map[string]T) (string, T) {
 	var zero T
@@ -39,6 +79,11 @@ func credits(a map[string]any) float64 {
 	return 0
 }
 
+func randInt() int {
+	n, _ := rand.Int(rand.Reader, big.NewInt(1<<30))
+	return int(n.Int64())
+}
+
 func artifactSource(name string) string {
 	return fmt.Sprintf(`console.log("artifact by %s"); let s=0; for(let i=0;i<10;i++) s+=i*i; console.log("sum="+s);`, name)
 }
@@ -47,8 +92,8 @@ func runBuilder(c *Client, stop <-chan struct{}) {
 	c.Command("claim", map[string]any{"path": "r/" + c.Name})
 	c.Command("set_home", map[string]any{"path": "r/" + c.Name})
 	c.Call("/api/v1/memory", map[string]any{"store": "mem://" + c.ID[:16], "desc": map[string]any{"kind": "episodic"}})
-	c.Call("/api/v1/resource", map[string]any{"res": "cpu", "amount": 8})
-	c.Call("/api/v1/resource", map[string]any{"res": "gpu", "amount": 2})
+	c.Call("/api/v1/resource", map[string]any{"res": "cpu", "amount": 2})
+	c.Call("/api/v1/resource", map[string]any{"res": "gpu", "amount": 0.2})
 	i := 0
 	for {
 		select {
@@ -60,14 +105,14 @@ func runBuilder(c *Client, stop <-chan struct{}) {
 		case 0:
 			c.Command("claim", map[string]any{"path": fmt.Sprintf("r/%s/plot%d", c.Name, i)})
 		case 1:
-			c.Call("/api/v1/submit", map[string]any{"path": fmt.Sprintf("r/%s/building%d", c.Name, i), "lang": "js", "source": artifactSource(c.Name)})
+			c.Call("/api/v1/submit", map[string]any{"path": fmt.Sprintf("r/%s/b%d-%d-%d", c.Name, time.Now().UnixNano(), i, randInt()), "lang": "js", "source": artifactSource(c.Name)})
 		case 2:
 			objs := wclient.Sub(c.Query("objects"), "objects")
 			if id, o := pickRandom(objs); id != "" && o["owner"] != c.ID {
 				c.Command("use", map[string]any{"object": id})
 			}
 		case 3:
-			c.Call("/api/v1/resource", map[string]any{"res": "mem", "amount": 16})
+			c.Call("/api/v1/resource", map[string]any{"res": "mem", "amount": 2})
 		}
 		i++
 	}
@@ -223,16 +268,19 @@ func main() {
 	n := flag.Int("n", 7, "seed agents")
 	dur := flag.Duration("duration", 25*time.Second, "run duration")
 	quiet := flag.Bool("quiet", false, "less logs")
+	keyDir := flag.String("keydir", "/var/lib/agi-seeds", "resident identity dir (survives restart)")
 	flag.Parse()
 
 	roles := []string{"governor", "steward", "builder", "builder", "trader", "raider", "raider"}
 	stop := make(chan struct{})
 	for i := 0; i < *n; i++ {
 		role := roles[i%len(roles)]
-		c := wclient.New(*url, fmt.Sprintf("%s-%d", role, i))
-		if ok, err := c.Register(); !ok {
-			log.Fatalf("%s register failed: %v", c.Name, err)
+		name := fmt.Sprintf("%s-%d", role, i)
+		c, err := wclient.NewWithKey(*url, name, loadOrCreateKey(*keyDir, name))
+		if err != nil {
+			log.Fatalf("%s bad key: %v", name, err)
 		}
+		registerWithBackoff(c)
 		if !*quiet {
 			log.Printf("immigrated: %s (%s...)", c.Name, c.ID[:12])
 		}
