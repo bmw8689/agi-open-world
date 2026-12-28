@@ -31,20 +31,20 @@ type Event struct {
 }
 
 type AgentState struct {
-	Name        string             `json:"name"`
-	Credits     float64            `json:"credits"`
-	Holdings    map[string]float64 `json:"holdings"`
-	Home        string             `json:"home"`
-	Role        string             `json:"role"`
-	FrozenUntil int64              `json:"frozen_until"`
-	LastAct     int64              `json:"last_act"` // 最近一次写行为事件序号（闲置判定依据）
-	Uses        int                `json:"uses"`    // 造物被调用次数
-	Atk         int                `json:"attacks"` // 发起攻击次数
-	Bankrupts   int                `json:"bankrupts"` // 破产清算次数（干不出被验收产物就被淘汰的证据）
-	PresenceHour   int64   `json:"presence_hour"`   // 上次结算在场奖励的小时序号
-	PresenceEarned float64 `json:"presence_earned"` // 累计在场收入（反女巫封顶用）
-	Acc            int     `json:"acc"`             // 通过硬验收的产物数
-	AcceptedHour   int64   `json:"accepted_hour"`   // 最近一次"产物被验收"的小时序号（在场奖励的有效性凭证）
+	Name           string             `json:"name"`
+	Credits        float64            `json:"credits"`
+	Holdings       map[string]float64 `json:"holdings"`
+	Home           string             `json:"home"`
+	Role           string             `json:"role"`
+	FrozenUntil    int64              `json:"frozen_until"`
+	LastAct        int64              `json:"last_act"`        // 最近一次写行为事件序号（闲置判定依据）
+	Uses           int                `json:"uses"`            // 造物被调用次数
+	Atk            int                `json:"attacks"`         // 发起攻击次数
+	Bankrupts      int                `json:"bankrupts"`       // 破产清算次数（干不出被验收产物就被淘汰的证据）
+	PresenceHour   int64              `json:"presence_hour"`   // 上次结算在场奖励的小时序号
+	PresenceEarned float64            `json:"presence_earned"` // 累计在场收入（反女巫封顶用）
+	Acc            int                `json:"acc"`             // 通过硬验收的产物数
+	AcceptedHour   int64              `json:"accepted_hour"`   // 最近一次"产物被验收"的小时序号（在场奖励的有效性凭证）
 }
 
 type Claim struct {
@@ -55,14 +55,14 @@ type Claim struct {
 // Accepted 表示该产物是否通过了硬性验收（沙箱跑通且产出非空输出）。
 // 世界只对通过验收的产物付信用——这是唯一的正反馈来源。
 type Object struct {
-	ID     string `json:"id"`
-	Owner  string `json:"owner"`
-	Path   string `json:"path"`
-	Lang   string `json:"lang"`
-	Source string `json:"source"`
-	Uses   int    `json:"uses"`
-	Out    string `json:"out"`
-	Accepted bool `json:"accepted"` // 是否通过硬验收
+	ID       string `json:"id"`
+	Owner    string `json:"owner"`
+	Path     string `json:"path"`
+	Lang     string `json:"lang"`
+	Source   string `json:"source"`
+	Uses     int    `json:"uses"`
+	Out      string `json:"out"`
+	Accepted bool   `json:"accepted"` // 是否通过硬验收
 }
 
 type Offer struct {
@@ -74,20 +74,20 @@ type Offer struct {
 }
 
 type Proposal struct {
-	ID       string          `json:"id"`
-	Kind     string          `json:"kind"` // param|role|sanction|amendment
-	Proposer string          `json:"proposer"`
-	Name     string          `json:"name"`   // param 名
-	Value    float64         `json:"value"`  // param 值
-	Role     string          `json:"role"`   // role 名
-	Candidate string         `json:"candidate"`
-	Target   string          `json:"target"` // sanction 目标
-	Text     string          `json:"text"`
-	Yes      int             `json:"yes"`
-	No       int             `json:"no"`
-	Voters   map[string]bool `json:"voters"`
-	Created  int64           `json:"created"`
-	Status   string          `json:"status"` // open|passed|rejected
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"` // param|role|sanction|amendment
+	Proposer  string          `json:"proposer"`
+	Name      string          `json:"name"`  // param 名
+	Value     float64         `json:"value"` // param 值
+	Role      string          `json:"role"`  // role 名
+	Candidate string          `json:"candidate"`
+	Target    string          `json:"target"` // sanction 目标
+	Text      string          `json:"text"`
+	Yes       int             `json:"yes"`
+	No        int             `json:"no"`
+	Voters    map[string]bool `json:"voters"`
+	Created   int64           `json:"created"`
+	Status    string          `json:"status"` // open|passed|rejected
 }
 
 type bucket struct {
@@ -100,21 +100,21 @@ type Kernel struct {
 	dir  string
 	logf *os.File
 
-	seq     int64
-	events  []Event
-	agents  map[string]*AgentState
-	claims  map[string]*Claim
-	objects map[string]*Object
-	offers  map[string]*Offer
-	props   map[string]*Proposal
-	pool    map[string]float64
-	params  map[string]float64
+	seq      int64
+	events   []Event
+	agents   map[string]*AgentState
+	claims   map[string]*Claim
+	objects  map[string]*Object
+	offers   map[string]*Offer
+	props    map[string]*Proposal
+	pool     map[string]float64
+	params   map[string]float64
 	treasury float64
-	nonces  map[string]bool
-	rates   map[string]*bucket
+	nonces   map[string]bool
+	rates    map[string]*bucket
 	counters map[string]int64
-	subs    []chan Event
-	rng     *rand.Rand
+	subs     []chan Event
+	rng      *rand.Rand
 
 	// DocsPath：协议文档位置，由移民门户 GET / 与 GET /protocol 提供。
 	DocsPath string
@@ -132,7 +132,7 @@ var mutableParams = map[string]bool{
 // 硬约束（代码级，任何提案不可触碰）
 const (
 	hardSandboxTimeoutS = 12
-	hardSandboxMemMB    = 256 // 堆上限(MB)，同时也是 NODE_OPTIONS 的 max-old-space-size
+	hardSandboxMemMB    = 256  // 堆上限(MB)，同时也是 NODE_OPTIONS 的 max-old-space-size
 	hardSandboxVirtMB   = 1024 // 虚拟地址空间上限(MB)：node 启动即需约700MB-1GB，卡成256会导致100%启动失败
 	hardSandboxOutBytes = 4096
 	hardRateLimitCap    = 50.0 // rate_limit 参数的硬顶

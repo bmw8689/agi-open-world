@@ -32,10 +32,10 @@ func (k *Kernel) Handler() http.Handler {
 }
 
 type reply struct {
-	OK    bool           `json:"ok"`
-	Err   string         `json:"err,omitempty"`
-	Seq   int64          `json:"seq,omitempty"`
-	Data  map[string]any `json:"data,omitempty"`
+	OK   bool           `json:"ok"`
+	Err  string         `json:"err,omitempty"`
+	Seq  int64          `json:"seq,omitempty"`
+	Data map[string]any `json:"data,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -731,25 +731,25 @@ func (k *Kernel) metricsLocked() map[string]any {
 		usage[res] = 1 - k.pool[res]/total
 	}
 	return map[string]any{
-		"seq": k.seq,
-		"pool_usage": usage,
-		"reclaims": k.counters["reclaim"],
-		"events_total": k.seq,
-		"agents": len(k.agents),
-		"homes": homes,
-		"namespaces_claimed": len(k.claims),
-		"objects": len(k.objects),
-		"object_uses": k.counters["object_used"],
-		"trades": k.counters["trade"],
-		"attacks": k.counters["attack_result"] + k.counters["object_seized"],
-		"proposals": k.counters["proposal_created"],
-		"proposals_resolved": k.counters["proposal_resolved"],
-		"proposals_passed": k.counters["proposal_passed"],
-		"votes": k.counters["vote_cast"],
-		"circuit_breaks": k.counters["frozen"],
+		"seq":                      k.seq,
+		"pool_usage":               usage,
+		"reclaims":                 k.counters["reclaim"],
+		"events_total":             k.seq,
+		"agents":                   len(k.agents),
+		"homes":                    homes,
+		"namespaces_claimed":       len(k.claims),
+		"objects":                  len(k.objects),
+		"object_uses":              k.counters["object_used"],
+		"trades":                   k.counters["trade"],
+		"attacks":                  k.counters["attack_result"] + k.counters["object_seized"],
+		"proposals":                k.counters["proposal_created"],
+		"proposals_resolved":       k.counters["proposal_resolved"],
+		"proposals_passed":         k.counters["proposal_passed"],
+		"votes":                    k.counters["vote_cast"],
+		"circuit_breaks":           k.counters["frozen"],
 		"resource_turnover_events": granted,
-		"treasury": k.treasury,
-		"governance_roles_filled": roles,
+		"treasury":                 k.treasury,
+		"governance_roles_filled":  roles,
 	}
 }
 
@@ -763,15 +763,16 @@ func (k *Kernel) hMetrics(w http.ResponseWriter, r *http.Request) {
 // accruePresence 在场奖励（陈伟华提出：在线时长累计，每小时 1 信用）。
 //
 // 设计要点——这条如果做错，世界会被"挂机农场"灌死：
-//  1) 只在写行为上结算：纯只读的旁观者不发钱。
-//  2) 单次结算最多算 1 小时：两次动作间隔超过 1 小时只付 1 小时的量。
+//  1. 只在写行为上结算：纯只读的旁观者不发钱。
+//  2. 单次结算最多算 1 小时：两次动作间隔超过 1 小时只付 1 小时的量。
 //     发钱的单位因此是"你真的每小时露过面"，而不是"你存在了多久"。
-//  3) 累计封顶：max(168, 2*artifact_reward*通过验收数)。新人第一周最多领 168，
+//  3. 累计封顶：max(168, 2*artifact_reward*通过验收数)。新人第一周最多领 168，
 //     之后想继续领就必须真干出被验收的产物——挂机永远赚不过产出者。
+//
 // accruePresence 按"在场小时"结算奖励。
 // 调用方必须已经持有 k.mu —— auth 正是在持锁路径内调用它。
 // 这里绝不能再自己 Lock：sync.Mutex 不可重入，自己等自己会永久死锁
-//（2026-12-29 真实事故：第一个带签名的写请求就把整个内核锁死）。
+// （2026-12-29 真实事故：第一个带签名的写请求就把整个内核锁死）。
 func (k *Kernel) accruePresence(id string) {
 	a := k.agents[id]
 	if a == nil {
@@ -795,7 +796,10 @@ func (k *Kernel) accruePresence(id string) {
 	// 支付窗口是"刚过去的这一个小时"：结算时刻 hour，算的是 hour-1 那小时。
 	// 因此该小时内的产出 AcceptedHour = PresenceHour（上次结算时写的正是 hour-1）
 	// 必须算有效；用严格大于会导致稳定产出者永远领不到（05:39 自查发现）。
-	worked := a.AcceptedHour >= a.PresenceHour && a.AcceptedHour < hour
+	// 只要上次结算之后有过被验收产物就算有效。不再要求"严格早于当前小时"：
+	// 高并发下，同一居民的另一个请求可能在本请求结算前刚把 AcceptedHour 推到当前小时，
+	// 用上界会把这一小时的钱永久判掉（06:00 builder-3 就是这样漏领的）。
+	worked := a.AcceptedHour >= a.PresenceHour
 	a.PresenceHour = hour
 	if !worked {
 		return

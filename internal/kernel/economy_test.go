@@ -119,3 +119,24 @@ func TestPresenceSteadyStateEveryHour(t *testing.T) {
 		t.Fatalf("稳态每小时产出必须每小时都领到 1，实际 %v", c)
 	}
 }
+
+// 并发边缘：结算瞬间 AcceptedHour 已被同居民的另一请求推到当前小时，也必须发钱。
+func TestPresencePaysWhenAcceptedSameHour(t *testing.T) {
+	k, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := now() / 3600
+	k.mu.Lock()
+	k.agents["p"] = &AgentState{Name: "p", PresenceHour: h - 1, AcceptedHour: h}
+	k.mu.Unlock()
+	k.mu.Lock()
+	k.accruePresence("p")
+	k.mu.Unlock()
+	k.mu.Lock()
+	c := k.agents["p"].Credits
+	k.mu.Unlock()
+	if c != 1 {
+		t.Fatalf("并发边缘把这一小时的钱判掉了：%v", c)
+	}
+}
