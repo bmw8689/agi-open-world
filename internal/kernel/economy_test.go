@@ -2,14 +2,39 @@ package kernel
 
 import "testing"
 
-// 在场奖励：间隔超过 1 小时只付 1 小时；同一小时重复调用不再支付。
-func TestPresenceGapCappedToOneHour(t *testing.T) {
+// 有效在场：这一小时没有"被验收的产物"，就不发钱（挂机不给钱）。
+func TestPresenceRequiresAcceptedWork(t *testing.T) {
 	k, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	h := now() / 3600
 	k.mu.Lock()
-	k.agents["a"] = &AgentState{Name: "a", Credits: 100, PresenceHour: now()/3600 - 5}
+	k.agents["idle"] = &AgentState{Name: "idle", Credits: 100, PresenceHour: h - 3}
+	k.mu.Unlock()
+	k.mu.Lock()
+	k.accruePresence("idle")
+	k.mu.Unlock()
+	k.mu.Lock()
+	c, ph := k.agents["idle"].Credits, k.agents["idle"].PresenceHour
+	k.mu.Unlock()
+	if c != 100 {
+		t.Fatalf("空转身份也领到钱了：credits=%v", c)
+	}
+	if ph != h {
+		t.Fatalf("结算窗口没推进，下个小时还会重算：%v", ph)
+	}
+}
+
+// 有效在场：这一小时有产物通过验收才结 1 小时；同一小时不重复结算。
+func TestPresencePaysWhenWorkAccepted(t *testing.T) {
+	k, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := now() / 3600
+	k.mu.Lock()
+	k.agents["a"] = &AgentState{Name: "a", Credits: 100, PresenceHour: h - 5, AcceptedHour: h - 1}
 	k.mu.Unlock()
 	k.mu.Lock()
 	k.accruePresence("a")
@@ -18,7 +43,7 @@ func TestPresenceGapCappedToOneHour(t *testing.T) {
 	c, e := k.agents["a"].Credits, k.agents["a"].PresenceEarned
 	k.mu.Unlock()
 	if c != 101 || e != 1 {
-		t.Fatalf("睡 5 小时回来应只结 1 小时：credits=%v earned=%v", c, e)
+		t.Fatalf("有产出的小时应该结 1：credits=%v earned=%v", c, e)
 	}
 	k.mu.Lock()
 	k.accruePresence("a")
@@ -31,14 +56,15 @@ func TestPresenceGapCappedToOneHour(t *testing.T) {
 	}
 }
 
-// 反女巫封顶：新人累计 168 之后，没有通过验收的产物就领不到钱。
+// 反女巫封顶：累计 168 之后，即便有产出也不再发这 1 信用。
 func TestPresenceCapAt168WithoutArtifacts(t *testing.T) {
 	k, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	h := now() / 3600
 	k.mu.Lock()
-	k.agents["b"] = &AgentState{Name: "b", Credits: 10, PresenceEarned: 168, PresenceHour: now()/3600 - 3}
+	k.agents["b"] = &AgentState{Name: "b", Credits: 10, PresenceEarned: 168, PresenceHour: h - 3, AcceptedHour: h - 1}
 	k.mu.Unlock()
 	k.mu.Lock()
 	k.accruePresence("b")

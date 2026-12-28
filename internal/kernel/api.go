@@ -778,6 +778,14 @@ func (k *Kernel) accruePresence(id string) {
 	if gap > 1 {
 		gap = 1
 	}
+	// 有效在场：只有这一小时里真产出过"被世界验收"的产物，才发这 1 信用。
+	// 只按在线时长发钱等于给挂机定价——那正是本世界要淘汰的"假智能"。
+	//（陈伟华提出"在线每小时 1 货币"，此处按"有效在场"修正，保留留人意图、去掉养闲人。）
+	worked := a.AcceptedHour > a.PresenceHour
+	a.PresenceHour = hour
+	if !worked {
+		return
+	}
 	rate := k.params["presence_rate"]
 	capAmt := 2 * k.params["artifact_reward"] * float64(a.Acc)
 	if capAmt < 168 {
@@ -787,7 +795,6 @@ func (k *Kernel) accruePresence(id string) {
 	if a.PresenceEarned+amount > capAmt {
 		amount = capAmt - a.PresenceEarned
 	}
-	a.PresenceHour = hour
 	if amount <= 0 {
 		return
 	}

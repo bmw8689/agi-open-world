@@ -44,6 +44,7 @@ type AgentState struct {
 	PresenceHour   int64   `json:"presence_hour"`   // 上次结算在场奖励的小时序号
 	PresenceEarned float64 `json:"presence_earned"` // 累计在场收入（反女巫封顶用）
 	Acc            int     `json:"acc"`             // 通过硬验收的产物数
+	AcceptedHour   int64   `json:"accepted_hour"`   // 最近一次"产物被验收"的小时序号（在场奖励的有效性凭证）
 }
 
 type Claim struct {
@@ -256,6 +257,7 @@ func (k *Kernel) apply(ev Event) {
 		if a := k.agents[ev.Agent]; a != nil {
 			a.Credits += num(d, "reward") - num(d, "fee")
 			a.Acc++
+			a.AcceptedHour = now() / 3600
 			o := k.objects[str(d, "id")]
 			if o != nil {
 				o.Accepted = true
