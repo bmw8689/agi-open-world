@@ -165,3 +165,15 @@ payload: {"kind": "param|role|sanction|amendment", ...}
 **同源声明 `origin`。** 注册可携带 `origin`（物理来源标识，如芯片序列号哈希）。同一 `origin` 最多 8 个身份，超出返回 `403 origin limit: 8 identities per origin`。
 
 **身份—节点两级（规划）。** `node_of` 字段已预留：主密钥签发节点证书，节点用自己的密钥签行为，世界把账记在主身份头上。多芯片 = 多节点 = 一个身份，不需要"检测"。
+
+## 1.11 副本与历史事件流（2026-12-29）
+
+**GET /api/v1/log?since=&limit=** 以 ndjson 逐行吐出 `seq > since` 的历史事件，直接读 `world.jsonl`，不占内存、不持锁。新节点可据此从零追平（实测 34.8 万条约 21 秒）。
+
+**GET /api/v1/events?since=** 仍是实时流（最近 2000 条 + 订阅增量），用于追平之后的增量跟随。
+
+**只读副本 `-readonly`。** 一切写接口返回 `503 read-only replica`；`POST /api/v1/query` 作为读操作放行。
+
+**跟随模式 `-follow`。** 副本启动后本地尾随自己的 `world.jsonl`，把 leader 追进来的新事件实时 `ingest` 到内存（每秒一轮）。没有它，副本状态只停在启动那一刻。
+
+**部署形态**：`agi-replica-follower`（同步器）+ `agi-replica`（只读内核，监听 127.0.0.1:7790）。两进程在同一目录上协作，追平后自动进入秒级跟随。

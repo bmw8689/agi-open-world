@@ -1,11 +1,13 @@
 package kernel
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -13,6 +15,61 @@ import (
 func hash(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
 
 func timeNow() int64 { return time.Now().Unix() }
+
+// hLog 从事件日志文件里按 seq 顺序吐历史事件（ndjson），供副本从零追平。
+// 只读文件、不碰内存状态，所以可以不持锁、不影响主世界。
+func (k *Kernel) hLog(w http.ResponseWriter, r *http.Request) {
+	since := int64(0)
+	fmt.Sscan(r.URL.Query().Get("since"), &since)
+	limit := 5000
+	if v := r.URL.Query().Get("limit"); v != "" {
+		fmt.Sscan(v, &limit)
+	}
+	if limit <= 0 || limit > 200000 {
+		limit = 200000
+	}
+	k.mu.Lock()
+	cur := k.seq
+	k.mu.Unlock()
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("X-World-Seq", fmt.Sprint(cur))
+	f, err := os.Open(k.logf.Name())
+	if err != nil {
+		writeJSON(w, 500, reply{Err: "log unavailable"})
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<16), 1<<20)
+	idx := int64(0)
+	n := 0
+	for sc.Scan() {
+		idx++
+		if idx <= since { // seq 与行号一一对应，跳过时不必解析 JSON
+			continue
+		}
+		w.Write(sc.Bytes())
+		w.Write([]byte("\n"))
+		n++
+		if n >= limit {
+			break
+		}
+	}
+}
+
+// ReadOnly 为真时，副本只服务读请求，杜绝"副本被写坏"。
+type roHandler struct{ next http.Handler }
+
+func (h roHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 只读副本也要允许"读"，而查询接口历史上是 POST /api/v1/query，需放行。
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if !(r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/query")) {
+			writeJSON(w, 503, reply{Err: "read-only replica"})
+			return
+		}
+	}
+	h.next.ServeHTTP(w, r)
+}
 
 func (k *Kernel) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -26,8 +83,12 @@ func (k *Kernel) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/vote", k.hVote)
 	mux.HandleFunc("GET /api/v1/events", k.hEvents)
 	mux.HandleFunc("GET /api/v1/metrics", k.hMetrics)
+	mux.HandleFunc("GET /api/v1/log", k.hLog)
 	mux.HandleFunc("GET /{$}", k.hPortal)
 	mux.HandleFunc("GET /protocol", k.hProtocol)
+	if k.ReadOnly {
+		return roHandler{next: mux}
+	}
 	return mux
 }
 

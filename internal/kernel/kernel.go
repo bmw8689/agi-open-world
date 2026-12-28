@@ -1,15 +1,17 @@
 package kernel
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // ---------- 数据结构 ----------
@@ -98,9 +100,10 @@ type bucket struct {
 }
 
 type Kernel struct {
-	mu   sync.Mutex
-	dir  string
-	logf *os.File
+	ReadOnly bool // 只读副本模式：拒绝一切写请求
+	mu       sync.Mutex
+	dir      string
+	logf     *os.File
 
 	seq      int64
 	events   []Event
@@ -187,19 +190,29 @@ func (k *Kernel) replay() error {
 		return nil
 	}
 	defer file.Close()
-	sc := bufio.NewScanner(file)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
+	raw, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	lines := bytes.Split(raw, []byte("\n"))
+	// 末尾没有换行说明是"正在写"的半行，跳过；中间坏行才是真损坏。
+	if len(lines) > 0 && len(bytes.TrimSpace(lines[len(lines)-1])) != 0 {
+		lines = lines[:len(lines)-1]
+	}
+	for i, ln := range lines {
+		if len(bytes.TrimSpace(ln)) == 0 {
+			continue
+		}
 		var ev Event
-		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			return fmt.Errorf("corrupt event log at seq %d: %w", k.seq+1, err)
+		if err := json.Unmarshal(ln, &ev); err != nil {
+			return fmt.Errorf("corrupt event log at line %d: %w", i+1, err)
 		}
 		k.seq = ev.Seq
 		k.pushEvent(ev)
 		k.apply(ev)
 		k.counters[ev.Type]++
 	}
-	return sc.Err()
+	return nil
 }
 
 func now() int64 { return timeNow() }
@@ -532,4 +545,74 @@ func (k *Kernel) newID() string {
 	b := make([]byte, 8)
 	k.rng.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// StartFollow 让只读副本本地尾随 world.jsonl，把 leader 追进来的新事件实时应用。
+// 没有它，副本的状态只能停在启动那一刻——那不叫热备，叫冷备。
+func (k *Kernel) StartFollow() error {
+	r, err := os.Open(filepath.Join(k.dir, "world.jsonl"))
+	if err != nil {
+		return err
+	}
+	st, err := r.Stat()
+	if err != nil {
+		return err
+	}
+	off := st.Size()
+	go func() {
+		for {
+			time.Sleep(time.Second)
+			fi, err := r.Stat()
+			if err != nil || fi.Size() <= off {
+				continue
+			}
+			if _, err := r.Seek(off, io.SeekStart); err != nil {
+				continue
+			}
+			n := fi.Size() - off
+			if n > 8<<20 { // 一次最多读 8MB，剩下的下一轮继续
+				n = 8 << 20
+			}
+			chunk := make([]byte, n)
+			if _, err := io.ReadFull(r, chunk); err != nil {
+				continue
+			}
+			// 只消费到最后一个换行，避免把"正在写"的半行当事件
+			cut := bytes.LastIndexByte(chunk, '\n')
+			if cut < 0 {
+				continue
+			}
+			off += int64(cut + 1)
+			for _, ln := range bytes.Split(chunk[:cut], []byte("\n")) {
+				if len(bytes.TrimSpace(ln)) == 0 {
+					continue
+				}
+				var ev Event
+				if json.Unmarshal(ln, &ev) != nil {
+					continue
+				}
+				k.ingest(ev)
+			}
+		}
+	}()
+	return nil
+}
+
+// ingest 把"别处已经落盘"的事件应用到内存状态，不再写文件、不再自增 seq 以外的事。
+func (k *Kernel) ingest(ev Event) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if ev.Seq <= k.seq {
+		return
+	}
+	k.seq = ev.Seq
+	k.pushEvent(ev)
+	k.apply(ev)
+	k.counters[ev.Type]++
+	for _, ch := range k.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
 }
