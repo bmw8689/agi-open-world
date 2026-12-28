@@ -93,7 +93,29 @@ func TestReuseBonusPaysOwner(t *testing.T) {
 	if usr != 48 {
 		t.Fatalf("使用方应扣 2：%v", usr)
 	}
-	if own != 4 {
-		t.Fatalf("所有者应得 4（2+2）：%v", own)
+	if own != 5 {
+		t.Fatalf("所有者应得 5（use_price 2 + reuse_bonus 3）：%v", own)
+	}
+}
+
+// 稳态：每小时都在产出的人，每次小时边界都必须真的领到钱（防 off-by-one）。
+func TestPresenceSteadyStateEveryHour(t *testing.T) {
+	k, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := now() / 3600
+	k.mu.Lock()
+	// 上次结算在 h-1，且 h-1 这一小时里有产出 -> 应该结 1
+	k.agents["s"] = &AgentState{Name: "s", Credits: 0, PresenceHour: h - 1, AcceptedHour: h - 1}
+	k.mu.Unlock()
+	k.mu.Lock()
+	k.accruePresence("s")
+	k.mu.Unlock()
+	k.mu.Lock()
+	c := k.agents["s"].Credits
+	k.mu.Unlock()
+	if c != 1 {
+		t.Fatalf("稳态每小时产出必须每小时都领到 1，实际 %v", c)
 	}
 }

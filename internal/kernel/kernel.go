@@ -144,7 +144,7 @@ func defaultParams() map[string]float64 {
 	return map[string]float64{
 		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 5,
 		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10, "idle_threshold": 120,
-		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1, "presence_rate": 1, "reuse_bonus": 2,
+		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1, "presence_rate": 1, "reuse_bonus": 3,
 		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
 		"cap_gpu": 8, "cap_cpu": 64, "cap_mem": 256, "cap_storage": 1024, "cap_net": 50,
 	}

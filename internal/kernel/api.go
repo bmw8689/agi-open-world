@@ -792,7 +792,10 @@ func (k *Kernel) accruePresence(id string) {
 	// 有效在场：只有这一小时里真产出过"被世界验收"的产物，才发这 1 信用。
 	// 只按在线时长发钱等于给挂机定价——那正是本世界要淘汰的"假智能"。
 	//（陈伟华提出"在线每小时 1 货币"，此处按"有效在场"修正，保留留人意图、去掉养闲人。）
-	worked := a.AcceptedHour > a.PresenceHour
+	// 支付窗口是"刚过去的这一个小时"：结算时刻 hour，算的是 hour-1 那小时。
+	// 因此该小时内的产出 AcceptedHour = PresenceHour（上次结算时写的正是 hour-1）
+	// 必须算有效；用严格大于会导致稳定产出者永远领不到（05:39 自查发现）。
+	worked := a.AcceptedHour >= a.PresenceHour && a.AcceptedHour < hour
 	a.PresenceHour = hour
 	if !worked {
 		return
