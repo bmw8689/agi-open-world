@@ -273,7 +273,9 @@ func (k *Kernel) apply(ev Event) {
 		if a := k.agents[ev.Agent]; a != nil {
 			a.Credits += num(d, "reward") - num(d, "fee")
 			a.Acc++
-			a.AcceptedHour = now() / 3600
+			// 必须用事件时间，不能用运行时时钟：多副本重放时 now() 各不相同，
+			// 会让副本之间状态分叉（这是多节点复制的前提条件）。
+			a.AcceptedHour = ev.Ts / 3600
 			o := k.objects[str(d, "id")]
 			if o != nil {
 				o.Accepted = true
