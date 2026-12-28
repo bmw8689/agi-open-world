@@ -39,6 +39,10 @@ type reply struct {
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
+	// 多个处理器在持锁状态下写响应。客户端提前断开（curl | head -c）时，
+	// Write 会永久阻塞，锁再也放不掉，整个内核停摆（2026-12-29 真实故障）。
+	// 给每次写一个硬超时：写不出去就放弃，锁由 defer 正常释放。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
@@ -82,6 +86,10 @@ func (k *Kernel) auth(w http.ResponseWriter, r *http.Request, allowFrozen bool) 
 	if !k.checkRate(id) {
 		writeJSON(w, 429, reply{Err: "rate limited"})
 		return "", nil, false
+	}
+	// 只在"写行为"上结算在场奖励：只读的旁观者不发钱。
+	if !allowFrozen {
+		k.accruePresence(id)
 	}
 	return id, env.Payload, true
 }
@@ -138,7 +146,6 @@ func (k *Kernel) hQuery(w http.ResponseWriter, r *http.Request) {
 
 func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	d := map[string]any{}
 	switch scope {
 	case "map":
@@ -193,6 +200,8 @@ func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 		d["populated"] = len(k.agents)
 		d["namespaces"] = len(k.claims)
 	}
+	// 锁外写：响应可达几十 KB，慢客户端不能在持锁时把全世界堵住。
+	k.mu.Unlock()
 	writeJSON(w, 200, reply{OK: true, Data: d})
 }
 
@@ -209,7 +218,6 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	op := str(p, "op")
 	var ev *Event
 	var err string
@@ -358,6 +366,7 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		err = "unknown op"
 	}
 	if err != "" {
+		k.mu.Unlock()
 		writeJSON(w, 400, reply{Err: err})
 		return
 	}
@@ -365,7 +374,9 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 	k.agents[id].LastAct = k.seq
 	k.chargeUpkeep(id)
 	k.autoResolve()
-	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq})
+	seq := ev.Seq
+	k.mu.Unlock()
+	writeJSON(w, 200, reply{OK: true, Seq: seq})
 }
 
 func (k *Kernel) canPay(id string, spec map[string]float64) bool {
@@ -472,8 +483,8 @@ func (k *Kernel) hSubmit(w http.ResponseWriter, r *http.Request) {
 	// 沙箱在锁外执行：单次最多占用 5-7 秒，持锁会让 7 个 resident 全部串行化。
 	out, ran := runSandbox(p.Lang, p.Source)
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	if _, taken := k.claims[p.Path]; taken {
+		k.mu.Unlock()
 		writeJSON(w, 409, reply{Err: "path occupied"})
 		return
 	}
@@ -492,7 +503,9 @@ func (k *Kernel) hSubmit(w http.ResponseWriter, r *http.Request) {
 	k.settle(id)
 	k.agents[id].LastAct = k.seq
 	k.autoResolve()
-	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"object": oid, "output": out, "executed": ran, "accepted": accepted, "credits": k.agents[id].Credits}})
+	resp := reply{OK: true, Seq: ev.Seq, Data: map[string]any{"object": oid, "output": out, "executed": ran, "accepted": accepted, "credits": k.agents[id].Credits}}
+	k.mu.Unlock()
+	writeJSON(w, 200, resp)
 }
 
 // ---------- memory.bind ----------
@@ -731,6 +744,52 @@ func (k *Kernel) metricsLocked() map[string]any {
 
 func (k *Kernel) hMetrics(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	writeJSON(w, 200, reply{OK: true, Data: k.metricsLocked()})
+	m := k.metricsLocked()
+	k.mu.Unlock()
+	writeJSON(w, 200, reply{OK: true, Data: m})
+}
+
+// accruePresence 在场奖励（陈伟华提出：在线时长累计，每小时 1 信用）。
+//
+// 设计要点——这条如果做错，世界会被"挂机农场"灌死：
+//  1) 只在写行为上结算：纯只读的旁观者不发钱。
+//  2) 单次结算最多算 1 小时：两次动作间隔超过 1 小时只付 1 小时的量。
+//     发钱的单位因此是"你真的每小时露过面"，而不是"你存在了多久"。
+//  3) 累计封顶：max(168, 2*artifact_reward*通过验收数)。新人第一周最多领 168，
+//     之后想继续领就必须真干出被验收的产物——挂机永远赚不过产出者。
+// accruePresence 按"在场小时"结算奖励。
+// 调用方必须已经持有 k.mu —— auth 正是在持锁路径内调用它。
+// 这里绝不能再自己 Lock：sync.Mutex 不可重入，自己等自己会永久死锁
+//（2026-12-29 真实事故：第一个带签名的写请求就把整个内核锁死）。
+func (k *Kernel) accruePresence(id string) {
+	a := k.agents[id]
+	if a == nil {
+		return
+	}
+	hour := now() / 3600
+	if a.PresenceHour == 0 {
+		a.PresenceHour = hour
+		return
+	}
+	if hour <= a.PresenceHour {
+		return
+	}
+	gap := hour - a.PresenceHour
+	if gap > 1 {
+		gap = 1
+	}
+	rate := k.params["presence_rate"]
+	capAmt := 2 * k.params["artifact_reward"] * float64(a.Acc)
+	if capAmt < 168 {
+		capAmt = 168
+	}
+	amount := rate * float64(gap)
+	if a.PresenceEarned+amount > capAmt {
+		amount = capAmt - a.PresenceEarned
+	}
+	a.PresenceHour = hour
+	if amount <= 0 {
+		return
+	}
+	k.commit("presence_paid", id, map[string]any{"hours": gap, "amount": amount, "capped_at": capAmt})
 }

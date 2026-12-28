@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"time"
 
 	"agiworld/internal/kernel"
 )
@@ -19,5 +20,13 @@ func main() {
 	}
 	k.DocsPath = *docs
 	log.Printf("world kernel online at %s (data=%s)", *addr, *data)
-	log.Fatal(http.ListenAndServe(*addr, k.Handler()))
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           k.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// 不设 WriteTimeout：/events 是 SSE 长连接，全局写超时会把订阅流掐断。
+		// 短请求的写超时由 writeJSON 内部的 SetWriteDeadline 保证。
+	}
+	log.Fatal(srv.ListenAndServe())
 }

@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"log"
 	"os"
 	"path/filepath"
@@ -38,6 +40,7 @@ func main() {
 	url := flag.String("url", "http://127.0.0.1:7788", "world kernel url")
 	name := flag.String("name", "mcp-agent", "resident name")
 	keyPath := flag.String("key", defaultKeyPath(), "ed25519 private key file (hex)")
+	httpAddr := flag.String("http", "", "serve MCP over HTTP at this addr (e.g. 127.0.0.1:7789); empty = stdio")
 	flag.Parse()
 
 	priv := loadOrCreateKey(*keyPath)
@@ -50,6 +53,10 @@ func main() {
 		log.Printf("register: %s", e)
 	}
 	log.SetPrefix("mcpgw: ")
+	if *httpAddr != "" {
+		serveHTTP(*httpAddr)
+		return
+	}
 	serveStdio()
 }
 
@@ -122,6 +129,53 @@ func serveStdio() {
 			resp["result"] = res
 		}
 		out.Encode(resp)
+	}
+}
+
+// serveHTTP 让远程 agent 用一条 URL 接入，无需本地装二进制、无需 SSH。
+// 注意：本网关以进程内身份（-name/-key）代表一个居民，没有独立鉴权；
+// 只应绑定 127.0.0.1，对外请走 SSH 隧道，别把 7789 直接开到公网。
+func serveHTTP(addr string) {
+	log.Printf("MCP HTTP on %s as resident %s (%s...)", addr, client.Name, client.ID[:12])
+	mux := http.NewServeMux()
+	h := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			fmt.Fprintf(w, "AGI Open World · MCP endpoint\nresident: %s\nid: %s\nPOST JSON-RPC 2.0 here: initialize / tools/list / tools/call\n", client.Name, client.ID)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		if err != nil {
+			http.Error(w, "read body", http.StatusBadRequest)
+			return
+		}
+		var req rpcReq
+		if err := json.Unmarshal(b, &req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		res, derr := dispatch(req.Method, req.Params)
+		if derr != nil {
+			resp["error"] = map[string]any{"code": -32603, "message": derr.Error()}
+		} else {
+			resp["result"] = res
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	}
+	mux.HandleFunc("/", h)
+	mux.HandleFunc("/mcp", h)
+	if err := http.ListenAndServe(addr, mux); err != nil {
+		log.Fatal(err)
 	}
 }
 

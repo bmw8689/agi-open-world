@@ -41,6 +41,9 @@ type AgentState struct {
 	Uses        int                `json:"uses"`    // 造物被调用次数
 	Atk         int                `json:"attacks"` // 发起攻击次数
 	Bankrupts   int                `json:"bankrupts"` // 破产清算次数（干不出被验收产物就被淘汰的证据）
+	PresenceHour   int64   `json:"presence_hour"`   // 上次结算在场奖励的小时序号
+	PresenceEarned float64 `json:"presence_earned"` // 累计在场收入（反女巫封顶用）
+	Acc            int     `json:"acc"`             // 通过硬验收的产物数
 }
 
 type Claim struct {
@@ -140,7 +143,7 @@ func defaultParams() map[string]float64 {
 	return map[string]float64{
 		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 5,
 		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10, "idle_threshold": 120,
-		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1,
+		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1, "presence_rate": 1, "reuse_bonus": 2,
 		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
 		"cap_gpu": 8, "cap_cpu": 64, "cap_mem": 256, "cap_storage": 1024, "cap_net": 50,
 	}
@@ -252,6 +255,7 @@ func (k *Kernel) apply(ev Event) {
 	case "artifact_accepted":
 		if a := k.agents[ev.Agent]; a != nil {
 			a.Credits += num(d, "reward") - num(d, "fee")
+			a.Acc++
 			o := k.objects[str(d, "id")]
 			if o != nil {
 				o.Accepted = true
@@ -264,6 +268,12 @@ func (k *Kernel) apply(ev Event) {
 			if o != nil {
 				o.Accepted = false
 			}
+		}
+	case "presence_paid":
+		if a := k.agents[ev.Agent]; a != nil {
+			amt := num(d, "amount")
+			a.Credits += amt
+			a.PresenceEarned += amt
 		}
 	case "bankrupt":
 		if a := k.agents[ev.Agent]; a != nil {
@@ -278,7 +288,10 @@ func (k *Kernel) apply(ev Event) {
 			p := k.params["use_price"]
 			u.Credits -= p
 			if owner := k.agents[o.Owner]; owner != nil {
-				owner.Credits += p
+				// 复用奖励：产物被别人用第二次才多赚，把最优策略从刷量改成"做有用的东西"
+				bonus := k.params["reuse_bonus"]
+				owner.Credits += p + bonus
+				k.treasury -= bonus
 				owner.Uses++
 			}
 			o.Uses++
