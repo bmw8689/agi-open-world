@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -100,7 +101,7 @@ type bucket struct {
 }
 
 type Kernel struct {
-	ReadOnly bool // 只读副本模式：拒绝一切写请求
+	ReadOnly atomic.Bool // 只读/被褫夺领导权时为真：拒绝一切写请求
 	mu       sync.Mutex
 	dir      string
 	logf     *os.File

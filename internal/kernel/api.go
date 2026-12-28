@@ -57,18 +57,27 @@ func (k *Kernel) hLog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ReadOnly 为真时，副本只服务读请求，杜绝"副本被写坏"。
-type roHandler struct{ next http.Handler }
+// guard 在每次请求时动态判断写权限：既用于只读副本，也用于"租约丢了、被褫夺领导权"。
+// 必须是动态判断——领导权是运行期会变的状态，不能在启动时一次性决定。
+type guard struct {
+	k    *Kernel
+	next http.Handler
+}
 
-func (h roHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 只读副本也要允许"读"，而查询接口历史上是 POST /api/v1/query，需放行。
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !(r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/query")) {
-			writeJSON(w, 503, reply{Err: "read-only replica"})
-			return
-		}
+func (g guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.k.ReadOnly.Load() && !isReadRequest(r) {
+		writeJSON(w, 503, reply{Err: "not leader: writes suspended"})
+		return
 	}
-	h.next.ServeHTTP(w, r)
+	g.next.ServeHTTP(w, r)
+}
+
+func isReadRequest(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	// 查询接口历史上是 POST /api/v1/query，属于读操作，需放行。
+	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/query")
 }
 
 func (k *Kernel) Handler() http.Handler {
@@ -86,10 +95,7 @@ func (k *Kernel) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/log", k.hLog)
 	mux.HandleFunc("GET /{$}", k.hPortal)
 	mux.HandleFunc("GET /protocol", k.hProtocol)
-	if k.ReadOnly {
-		return roHandler{next: mux}
-	}
-	return mux
+	return guard{k: k, next: mux}
 }
 
 type reply struct {

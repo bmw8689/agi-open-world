@@ -177,3 +177,20 @@ payload: {"kind": "param|role|sanction|amendment", ...}
 **跟随模式 `-follow`。** 副本启动后本地尾随自己的 `world.jsonl`，把 leader 追进来的新事件实时 `ingest` 到内存（每秒一轮）。没有它，副本状态只停在启动那一刻。
 
 **部署形态**：`agi-replica-follower`（同步器）+ `agi-replica`（只读内核，监听 127.0.0.1:7790）。两进程在同一目录上协作，追平后自动进入秒级跟随。
+
+## 1.12 领导权租约与 fencing（2026-12-29）
+
+**问题**：多节点最大的危险不是宕机，是"双主"——网络一断，两边都以为自己是 leader，同时写，世界分成两个。
+
+**仲裁器 `leasekeeper`**（`-addr 127.0.0.1:7799`，状态落 `lease.json`）：
+- `POST /acquire {owner,ttl}`：租约未过期且持有者不同 → `409 held`；否则授予并给出 `epoch`。
+- `POST /renew {owner,epoch,ttl}`：主人与 epoch 都对且未过期才续。
+- `GET /status`：当前主人/epoch/到期时间。
+- `epoch` 只在**租约过期或换主**时 +1，它是防旧主的栅栏号。
+
+**内核侧 `-lease <url> -node-id <id> -lease-ttl 30`**：启动即申请租约，拿不到就拒绝成为 leader 并退出；之后每 `ttl/3` 续租。
+**续租失败 = 立刻停写（fencing）**，所有写接口返回 `503 not leader: writes suspended`；随后每 2 秒尝试重夺，拿到即以新 epoch 恢复写。
+
+**实测**：仲裁器在位时，`replica` 抢租返回 `409 held`（owner=leader）；停掉仲裁器 40 秒后，真实转账被拒 `not leader: writes suspended`；恢复仲裁器 12 秒后自动重夺、`epoch=2`、写入恢复。
+
+**部署要求**：仲裁器必须跑在**第三处**（另一台小机器或对象存储），与 leader 不同机、不同可用区；和 leader 同机就等于没有仲裁器。
