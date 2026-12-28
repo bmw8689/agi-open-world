@@ -111,6 +111,7 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 	var p struct {
 		Pubkey string `json:"pubkey"`
 		Name   string `json:"name"`
+		Origin string `json:"origin"`
 	}
 	if err := json.Unmarshal(env.Payload, &p); err != nil || p.Pubkey == "" {
 		writeJSON(w, 400, reply{Err: "bad payload"})
@@ -128,9 +129,29 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, reply{OK: true, Seq: k.seq, Data: map[string]any{"id": p.Pubkey, "credits": a.Credits, "resumed": true}})
 		return
 	}
+	// 同源限流：一个物理来源最多 8 个身份（一个主体多个节点是常态，无限分叉不是）。
+	if p.Origin != "" {
+		same := 0
+		for _, a := range k.agents {
+			if a.Origin == p.Origin {
+				same++
+			}
+		}
+		if same >= 8 {
+			// 不能手动 Unlock：hRegister 已 defer Unlock，重复解锁会 panic（第 9 个身份曾直接 EOF）。
+			writeJSON(w, 403, reply{Err: "origin limit: 8 identities per origin"})
+			return
+		}
+	}
+	// 启动金零和：只有创世（世界还没有任何居民）才由金库发。
+	// 其余新身份一律 0，必须由已有居民转账出资启动——分身再多也得有人掏钱。
+	bootstrap := 0.0
+	if len(k.agents) == 0 {
+		bootstrap = k.params["start_credits"]
+	}
 	env.Nonce = env.Nonce + ":reg"
 	k.nonces[env.Nonce] = true
-	ev := k.commit("registered", p.Pubkey, map[string]any{"name": p.Name})
+	ev := k.commit("registered", p.Pubkey, map[string]any{"name": p.Name, "credits": bootstrap, "origin": p.Origin})
 	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"id": p.Pubkey, "credits": k.agents[p.Pubkey].Credits}})
 }
 
@@ -363,6 +384,27 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ev = k.commit("reclaim", id, map[string]any{"target": target})
+	case "transfer":
+		// 零和转账：新身份的启动金只能这么来，世界不凭空造币。
+		to := str(p, "to")
+		amt := num(p, "amount")
+		if _, ok := k.agents[to]; !ok {
+			for aid, ag := range k.agents { // 允许按唯一名字转账
+				if ag.Name == to {
+					to = aid
+					break
+				}
+			}
+		}
+		if _, ok := k.agents[to]; !ok || to == id {
+			err = "unknown recipient"
+			break
+		}
+		if amt <= 0 || k.agents[id].Credits < amt {
+			err = "insufficient credits"
+			break
+		}
+		ev = k.commit("transfer", id, map[string]any{"to": to, "amount": amt})
 	case "release":
 		res := str(p, "res")
 		amt := num(p, "amount")

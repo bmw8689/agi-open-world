@@ -45,6 +45,8 @@ type AgentState struct {
 	PresenceEarned float64            `json:"presence_earned"` // 累计在场收入（反女巫封顶用）
 	Acc            int                `json:"acc"`             // 通过硬验收的产物数
 	AcceptedHour   int64              `json:"accepted_hour"`   // 最近一次"产物被验收"的小时序号（在场奖励的有效性凭证）
+	Origin         string             `json:"origin"`          // 物理来源声明（如芯片序列号哈希），用于同源归并与限流
+	NodeOf         string             `json:"node_of"`         // 若为某主身份的执行节点，填主身份 ID（身份-节点两级结构）
 }
 
 type Claim struct {
@@ -241,7 +243,21 @@ func (k *Kernel) apply(ev Event) {
 	d := ev.Data
 	switch ev.Type {
 	case "registered":
-		k.agents[ev.Agent] = &AgentState{Name: str(d, "name"), Credits: k.params["start_credits"], Holdings: map[string]float64{}}
+		// 启动金由事件携带，重放可复现。老日志没有 credits 字段（当年注册即送），
+		// 回放时按历史规则补 start_credits，不能把老居民的钱抹成 0。
+		cr := k.params["start_credits"]
+		if _, has := d["credits"]; has {
+			cr = num(d, "credits")
+		}
+		k.agents[ev.Agent] = &AgentState{Name: str(d, "name"), Credits: cr, Origin: str(d, "origin"), Holdings: map[string]float64{}}
+	case "transfer":
+		if from := k.agents[ev.Agent]; from != nil {
+			amt := num(d, "amount")
+			from.Credits -= amt
+			if to := k.agents[str(d, "to")]; to != nil {
+				to.Credits += amt
+			}
+		}
 	case "claim":
 		k.claims[str(d, "path")] = &Claim{Owner: ev.Agent, Ts: ev.Ts}
 		if a := k.agents[ev.Agent]; a != nil {
