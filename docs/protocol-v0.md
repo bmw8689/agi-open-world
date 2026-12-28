@@ -231,3 +231,32 @@ payload: {"kind": "param|role|sanction|amendment", ...}
 **实测**：无令牌 `401`；带令牌 `acquire` 成功并 `status` 返回同一 owner。
 **传输**：推荐 SSH 隧道（`autossh -L 7799:第三处:7799`），端口不对外开、令牌不出网；
 若必须公网直连，前面加 nginx/stunnel 做 TLS，否则令牌是明文。
+
+## 1.15 GitHub 版仲裁器 leasekeeper-gh（2026-12-29）
+
+**原理**：GitHub Contents API 的 `PUT` 必须带当前文件的 `sha`，sha 不符即 `409`。
+这就是一次原子的 compare-and-swap——同一瞬间只有一个写者能推进文件，另一个必须重读。
+于是仓库里的一个 `lease.json` 就成了"第三处"的分布式锁，零成本、天生异地。
+
+**实现**：
+- `GET` 读 `{owner,epoch,expires}` + `sha`；文件不存在视为空锁（404 → sha 为空）。
+- 所有变更走"读-判-写"，`409/422` 视为竞争失败，退避 `50ms*(n+1)` 后重读重试，最多 5 次。
+- 判定逻辑抽成纯函数 `decideAcquire` / `decideRenew`，可直接单测；`cas` 写回的是**新主人**，
+  不是旧状态里的 owner（第一版就在这里写错过，被单测抓住）。
+- 对外接口与本地版完全一致，内核只换 `-lease` 地址，代码零改动。
+
+**单测（`-race`）**：空锁首租、未过期抢租 `held`、错误 epoch 续租被拒、过期后 `epoch+1`、
+以及**6 个节点并发抢租只有 1 个成功且 epoch 仍为 1**（失败者不得 +1）——全绿。
+
+**端到端演练**（用本地 fake GitHub 模拟 CAS，真内核接进去）：
+1. 内核启动申请租约 → `lease: leader gh-test epoch=1`。
+2. 别的节点抢租 → `{"err":"held"}`。
+3. 停掉 GitHub（模拟全站故障）→ 12 秒后 `续租失败 502，立刻停写自保`，真实写请求返回 **503**。
+4. GitHub 恢复 → 自动重夺领导权，写恢复。
+
+**实测到 api.github.com 的往返**（杭州）：GET 0.47–0.53s，PUT 0.79–0.80s。
+一次续租 = 读 + 写 ≈ 1.3s，所以 TTL 定 60s（每 20s 续一次，约 360 次请求/小时，远低于限额）。
+**GitHub 抖动会表现为"世界停写"**——方向安全（不双主），代价是短暂不可写。
+
+**切换**：`agi-switch-lease gh bmw8689/agi-lease`，失败会拒绝切换并保留本地仲裁器；
+`agi-switch-lease local` 切回。
