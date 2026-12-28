@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"agiworld/internal/kernel"
@@ -18,6 +19,7 @@ func main() {
 	lease := flag.String("lease", "", "leasekeeper url, e.g. http://127.0.0.1:7799 (leadership lease)")
 	node := flag.String("node-id", "", "this node id used for the lease")
 	ttl := flag.Int("lease-ttl", 30, "lease TTL seconds")
+	lto := flag.String("lease-token", os.Getenv("LEASE_TOKEN"), "leasekeeper shared token")
 	flag.Parse()
 	k, err := kernel.New(*data)
 	if err != nil {
@@ -36,7 +38,7 @@ func main() {
 		if *node == "" {
 			log.Fatal("使用 -lease 时必须给 -node-id")
 		}
-		if err := k.StartLease(*lease, *node, time.Duration(*ttl)*time.Second); err != nil {
+		if err := k.StartLease(*lease, *node, *lto, time.Duration(*ttl)*time.Second); err != nil {
 			log.Fatalf("租约获取失败，拒绝成为 leader: %v", err)
 		}
 	}

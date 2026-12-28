@@ -34,6 +34,7 @@ func save() {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7799", "listen")
 	dir := flag.String("dir", "/var/lib/agi-lease", "state dir")
+	token := flag.String("token", os.Getenv("LEASE_TOKEN"), "共享密钥；为空则不校验（仅限本机）")
 	flag.Parse()
 	os.MkdirAll(*dir, 0o755)
 	path = filepath.Join(*dir, "lease.json")
@@ -93,5 +94,21 @@ func main() {
 		json.NewEncoder(w).Encode(st)
 	})
 
-	log.Fatal(http.ListenAndServe(*addr, nil))
+	// 异地部署时端口对公网开放，必须有 token，否则任何人都能抢租当主
+	var h http.Handler = http.DefaultServeMux
+	if *token != "" {
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Lease-Token") != *token &&
+				r.Header.Get("Authorization") != "Bearer "+*token {
+				w.WriteHeader(401)
+				json.NewEncoder(w).Encode(map[string]any{"ok": false, "err": "unauthorized"})
+				return
+			}
+			http.DefaultServeMux.ServeHTTP(w, r)
+		})
+		log.Printf("token 校验已开启")
+	} else {
+		log.Printf("警告：未设置 token，只应监听 127.0.0.1")
+	}
+	log.Fatal(http.ListenAndServe(*addr, h))
 }

@@ -215,3 +215,19 @@ payload: {"kind": "param|role|sanction|amendment", ...}
   `treasury=-107116.88` 与生产完全一致 —— 补出来的历史回放后**无分叉**。
 
 **代价**：纯文件读+HTTP 拉，无额外存储成本；一次补几千条是秒级。
+
+## 1.14 仲裁器的异地化（2026-12-29）
+
+仲裁器原本和 leader 同机，等于没有仲裁器：那台机器一挂，仲裁器和 leader 一起消失。
+搬到"第三处"需要三个前置条件，今天全部补齐：
+
+1. **令牌鉴权**：`leasekeeper -token`（或环境变量 `LEASE_TOKEN`），请求须带
+   `X-Lease-Token` 或 `Authorization: Bearer`。无令牌 → `401 unauthorized`。
+   没有它，端口一开公网，任何人 `POST /acquire` 就能当主，等于把世界送给攻击者。
+2. **内核侧同令牌**：`-lease-token`，所有 acquire/renew 请求自动带头。
+3. **跨架构安装包**：`dist/agi-lease-arbiter.tar.gz`（amd64/arm64 + `install-lease.sh`），
+   在第三处机器上 `sudo bash install-lease.sh 127.0.0.1:7799` 即装好并打印令牌。
+
+**实测**：无令牌 `401`；带令牌 `acquire` 成功并 `status` 返回同一 owner。
+**传输**：推荐 SSH 隧道（`autossh -L 7799:第三处:7799`），端口不对外开、令牌不出网；
+若必须公网直连，前面加 nginx/stunnel 做 TLS，否则令牌是明文。
