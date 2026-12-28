@@ -48,6 +48,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// writeRaw 写已经序列化好的字节。用于"锁内序列化、锁外写"的路径。
+func writeRaw(w http.ResponseWriter, code int, b []byte) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	w.Write(b)
+}
+
 // auth 解析信封、验证签名/重放/时间窗/冻结/限流。
 func (k *Kernel) auth(w http.ResponseWriter, r *http.Request, allowFrozen bool) (string, json.RawMessage, bool) {
 	var env Env
@@ -200,9 +208,12 @@ func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 		d["populated"] = len(k.agents)
 		d["namespaces"] = len(k.claims)
 	}
-	// 锁外写：响应可达几十 KB，慢客户端不能在持锁时把全世界堵住。
+	// d 里含 k.agents/k.offers/k.pool 等"活状态引用"，必须先在锁内序列化成字节，
+	// 否则解锁后序列化会与内核写 map 并发 —— fatal error: concurrent map iteration and map write
+	//（2026-12-29 05:21 真实崩溃，exit status 2）。
+	b, _ := json.Marshal(reply{OK: true, Data: d})
 	k.mu.Unlock()
-	writeJSON(w, 200, reply{OK: true, Data: d})
+	writeRaw(w, 200, b)
 }
 
 // ---------- act.command ----------
