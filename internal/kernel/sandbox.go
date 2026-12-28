@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -14,7 +15,13 @@ import (
 // runSandbox 在受限子进程中执行 AGI 提交的代码。
 // Phase 0：子进程 + 硬超时 + ulimit 内存限制 + 输出截断（硬约束，不可被治理修改）。
 // 目标态（Phase 2+）：Firecracker microVM + 网络命名空间隔离。
+// 沙箱并发闸门：这台机器只有 2 核，多个 node/py 同时起会把 load 打到 8+，
+// 内核请求开始抖。限制同时只跑 runtime.GOMAXPROCS(0) 个（默认=核数）。
+var sandboxSlots = make(chan struct{}, runtime.GOMAXPROCS(0))
+
 func runSandbox(lang, source string) (string, bool) {
+	sandboxSlots <- struct{}{}
+	defer func() { <-sandboxSlots }()
 	if lang != "js" && lang != "py" {
 		return "unsupported lang", false
 	}
