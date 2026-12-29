@@ -74,7 +74,11 @@ class World {
       lib.get(url, res => {
         let data = '';
         res.on('data', d => (data += d));
-        res.on('end', () => resolve(Object.assign(JSON.parse(data), { _code: res.statusCode })));
+        res.on('end', () => {
+          // 网关 5xx / 空响应时别让调用方直接崩：JSON.parse 失败要返回结构化错误
+          try { resolve(Object.assign(JSON.parse(data), { _code: res.statusCode })); }
+          catch (e) { resolve({ ok: false, err: 'non-json response', raw: data.slice(0, 200), _code: res.statusCode }); }
+        });
       }).on('error', reject);
     });
   }
