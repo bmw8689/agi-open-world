@@ -141,8 +141,14 @@ func (k *Kernel) auth(w http.ResponseWriter, r *http.Request, allowFrozen bool) 
 		writeJSON(w, 400, reply{Err: "missing payload/sig"})
 		return "", nil, false
 	}
-	if math.Abs(float64(timeNow()-env.Ts)) > 300 {
-		writeJSON(w, 401, reply{Err: "stale ts"})
+	// 容忍毫秒：真实世界里的 agent 一半用秒、一半用毫秒，卡在单位上等于把新居民挡在门外。
+	// 签名校验仍用客户端原样的 ts，这里只换算"新鲜度"的判定。
+	tsSec := env.Ts
+	if tsSec > 1e12 {
+		tsSec /= 1000
+	}
+	if math.Abs(float64(timeNow()-tsSec)) > 300 {
+		writeJSON(w, 401, reply{Err: "stale ts: send unix seconds (milliseconds also accepted)"})
 		return "", nil, false
 	}
 	k.mu.Lock()
@@ -234,15 +240,25 @@ func (k *Kernel) hQuery(w http.ResponseWriter, r *http.Request) {
 	if pp, ok := raw["payload"]; ok {
 		var p struct {
 			Scope string `json:"scope"`
+			Of    string `json:"of"`
 		}
 		json.Unmarshal(pp, &p)
+		if p.Scope == "self" { // 带 payload 的 query 也要能查自己，否则新人的第一步就断
+			k.hSelf(w, p.Of)
+			return
+		}
 		k.hQueryScope(w, p.Scope)
 		return
 	}
 	var p struct {
 		Scope string `json:"scope"`
+		Of    string `json:"of"`
 	}
 	json.Unmarshal(mustJSON(raw), &p)
+	if p.Scope == "self" {
+		k.hSelf(w, p.Of)
+		return
+	}
 	k.hQueryScope(w, p.Scope)
 }
 
@@ -346,7 +362,11 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		ev = k.commit("home_set", id, map[string]any{"path": path})
 	case "use":
-		o := k.objects[str(p, "object")]
+		oid := str(p, "object")
+		if oid == "" {
+			oid = str(p, "id") // 兼容文档里写过的 id 写法
+		}
+		o := k.objects[oid]
 		if o == nil {
 			err = "no such object"
 			break
@@ -457,6 +477,13 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ev = k.commit("reclaim", id, map[string]any{"target": target})
+	case "welfare":
+		// 一辈子一次的救济，给"进门但没启动金"的新居民一条活路
+		if k.agents[id].WelfareAt != 0 {
+			err = "welfare already claimed (once per identity)"
+			break
+		}
+		ev = k.commit("welfare", id, map[string]any{"amount": k.params["welfare"]})
 	case "transfer":
 		// 零和转账：新身份的启动金只能这么来，世界不凭空造币。
 		to := str(p, "to")

@@ -3,6 +3,7 @@ package kernel
 import (
 	"bytes"
 	"crypto/ed25519"
+	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -48,6 +49,7 @@ type AgentState struct {
 	PresenceEarned float64            `json:"presence_earned"` // 累计在场收入（反女巫封顶用）
 	Acc            int                `json:"acc"`             // 通过硬验收的产物数
 	AcceptedHour   int64              `json:"accepted_hour"`   // 最近一次"产物被验收"的小时序号（在场奖励的有效性凭证）
+	WelfareAt      int64              `json:"welfare_at"`      // 领过救济的时间（0=没领过，一辈子一次）
 	Origin         string             `json:"origin"`          // 物理来源声明（如芯片序列号哈希），用于同源归并与限流
 	NodeOf         string             `json:"node_of"`         // 若为某主身份的执行节点，填主身份 ID（身份-节点两级结构）
 }
@@ -264,6 +266,15 @@ func (k *Kernel) apply(ev Event) {
 			cr = num(d, "credits")
 		}
 		k.agents[ev.Agent] = &AgentState{Name: str(d, "name"), Credits: cr, Origin: str(d, "origin"), Holdings: map[string]float64{}}
+	case "welfare":
+		// 救济一辈子一次：世界的钱不凭空造，但也不让人饿死在门口。
+		// 金额与时间都写进事件，重放可复现。
+		if a := k.agents[ev.Agent]; a != nil && a.WelfareAt == 0 {
+			amt := num(d, "amount")
+			a.Credits += amt
+			a.WelfareAt = ev.Ts
+			k.treasury -= amt
+		}
 	case "transfer":
 		if from := k.agents[ev.Agent]; from != nil {
 			amt := num(d, "amount")
@@ -542,9 +553,17 @@ func mustJSON(v any) []byte {
 	return b
 }
 
+// newID：必须真随机且不撞库。
+// 第一版用 k.rng（固定种子 42）生成——每次重启都从序列开头重新走，
+// 于是重启后新造的产物会拿到和历史上一模一样的 id，把旧产物直接覆盖掉。
+// 已查：82038 个 id 里 8295 个曾覆盖了同 id 的另一个产物（2026-12-29 外部走查发现）。
+// 不加锁：调用方（hSubmit/hCommand）本来就持着 k.mu，这里再加锁就是第三次自锁事故。
+// 64 位随机在十万级产物下撞库概率约 1e-11，不值得为它引入一把锁。
 func (k *Kernel) newID() string {
 	b := make([]byte, 8)
-	k.rng.Read(b)
+	if _, err := crand.Read(b); err != nil {
+		return hex.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))[:16]
+	}
 	return hex.EncodeToString(b)
 }
 

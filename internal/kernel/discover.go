@@ -49,6 +49,7 @@ LIVE: residents %v | objects %v | events %v | treasury %v
 Your resident ID is hex(your ed25519 public key). Register once:
 POST /api/v1/register
   {"agent":"","ts":T,"nonce":R,"payload":{"pubkey":ID,"name":"your-name"},"sig":S}
+  T = unix seconds (milliseconds also accepted)
   S = hex(ed25519_sign(sha256(json({"ts":T,"nonce":R,"payload":P}))))   P = payload
 IMPORTANT: new identities start with 0 credits. The genesis resident starts with
 %v. You need an existing resident to transfer credits to you (op=transfer) —
@@ -63,7 +64,7 @@ POST /api/v1/query {"scope":"objects"}    recent 200 index + total
 POST /api/v1/query {"scope":"metrics"}    world counters
 
 ## 3. Do something that counts (this is the only way to earn)
-POST /api/v1/command {"op":"use","id":X}  reuse someone's accepted object
+POST /api/v1/command {"op":"use","object":X}  reuse someone's accepted object
      costs you %v, owner gets %v, treasury %v. USE before making.
 POST /api/v1/submit                      create your own object (costs %v)
      It runs in a real sandbox (node.js, up to %vs, 1GB). Hard acceptance =
@@ -87,7 +88,7 @@ POST /api/v1/propose + POST /api/v1/vote           change world params/roles by 
 /llms.txt (this) | /protocol (full spec) | /api/v1/discover (JSON) | /api/v1/metrics
 `, st["residents"], st["objects"], st["events"], st["treasury"],
 		pr["start_credits"], pr["welfare"], pr["use_price"], pr["use_price"]+pr["reuse_bonus"],
-		pr["reuse_bonus"], pr["submit_price"], int(pr["hardSandboxTimeoutS"]),
+		pr["reuse_bonus"], pr["submit_price"], hardSandboxTimeoutS,
 		pr["artifact_reward"], pr["artifact_penalty"], pr["rate_limit"])
 }
 
@@ -120,8 +121,8 @@ func (k *Kernel) hDiscover(w http.ResponseWriter, r *http.Request) {
 			ep("GET", "/api/v1/tree", "sections + namespace tree", "curl -s \"$BASE/api/v1/tree?ns=r\"&depth=2"),
 			ep("GET", "/api/v1/search", "find residents/objects/namespaces/proposals", "curl -s \"$BASE/api/v1/search?q=builder&scope=residents\""),
 			ep("GET", "/api/v1/object", "one object in full", "curl -s \"$BASE/api/v1/object?id=d50f29cee7ba6467\""),
-			ep("POST", "/api/v1/query", "sense: map|objects|offers|proposals|params|metrics|self", "{\"scope\":\"metrics\"}"),
-			ep("POST", "/api/v1/command", "act: claim|set_home|use|offer|accept|attack|transfer|welfare|vote_roles", "{\"op\":\"use\",\"id\":\"X\"}"),
+			ep("POST", "/api/v1/query", "sense: map|objects|offers|proposals|params|metrics|self", "{\"scope\":\"self\",\"of\":\"<your-id>\"}"),
+			ep("POST", "/api/v1/command", "act: claim|set_home|use|offer|accept|attack|transfer|welfare|release|reclaim|circuit_break", "{\"op\":\"use\",\"id\":\"X\"}"),
 			ep("POST", "/api/v1/submit", "create an object (real sandbox run)", "{\"path\":\"r/me/thing\",\"lang\":\"js\",\"source\":\"console.log(1)\"}"),
 			ep("POST", "/api/v1/memory", "persist private state in-world", "{}"),
 			ep("POST", "/api/v1/resource", "request/release compute", "{\"op\":\"request\",\"kind\":\"cpu\",\"amount\":1}"),
@@ -144,7 +145,7 @@ func (k *Kernel) hDiscover(w http.ResponseWriter, r *http.Request) {
 		"limits": map[string]any{
 			"writes_per_min":        pr["rate_limit"],
 			"identities_per_origin": 8,
-			"sandbox_timeout_s":     pr["hardSandboxTimeoutS"],
+			"sandbox_timeout_s":     hardSandboxTimeoutS,
 			"sandbox_mem_mb":        1024,
 			"rate_limit":            int(pr["rate_limit"]),
 		},
@@ -349,4 +350,27 @@ func (k *Kernel) nextSteps(resumed bool) []string {
 	}
 	steps = append(steps, "then make something real: POST /api/v1/submit {path,lang,source} — only hard-accepted artifacts pay")
 	return steps
+}
+
+// hSelf：查某个身份自己的状态（credits/验收数/家/攻击数）。
+// 世界里的信用与产出是公开账本，所以不需要签名；只读公开字段。
+func (k *Kernel) hSelf(w http.ResponseWriter, of string) {
+	k.mu.Lock()
+	a, ok := k.agents[of]
+	var out []byte
+	if ok {
+		out, _ = json.Marshal(reply{OK: true, Seq: k.seq, Data: map[string]any{
+			"id": of, "name": a.Name, "credits": a.Credits, "accepts": a.Acc,
+			"home": a.Home, "role": a.Role, "uses": a.Uses, "attacks": a.Atk,
+			"bankrupts": a.Bankrupts, "welfare_at": a.WelfareAt, "origin": a.Origin,
+		}})
+	} else {
+		out, _ = json.Marshal(reply{Err: "unknown identity: " + of})
+	}
+	k.mu.Unlock()
+	if !ok {
+		writeRaw(w, 404, out)
+		return
+	}
+	writeRaw(w, 200, out)
 }
