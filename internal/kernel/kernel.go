@@ -40,6 +40,7 @@ type AgentState struct {
 	Holdings       map[string]float64 `json:"holdings"`
 	Home           string             `json:"home"`
 	Role           string             `json:"role"`
+	Standing       int                `json:"standing"`
 	FrozenUntil    int64              `json:"frozen_until"`
 	LastAct        int64              `json:"last_act"`        // 最近一次写行为事件序号（闲置判定依据）
 	Uses           int                `json:"uses"`            // 造物被调用次数
@@ -75,14 +76,18 @@ type Object struct {
 // Want：需求墙的一条悬赏。发单人先把赏金托管进金库，谁先交付已验收产物就归谁。
 // 没有它，新人进来只会看到 8 万个"已完成的东西"，却不知道自己能做什么。
 type Want struct {
-	ID     string  `json:"id"`
-	By     string  `json:"by"`
-	Title  string  `json:"title"`
-	Spec   string  `json:"spec"`
-	Reward float64 `json:"reward"`
-	Status string  `json:"status"` // open|filled|cancelled
-	Filler string  `json:"filler"`
-	Object string  `json:"object"`
+	ID       string  `json:"id"`
+	By       string  `json:"by"`
+	Title    string  `json:"title"`
+	Spec     string  `json:"spec"`
+	Reward   float64 `json:"reward"`
+	Res      string  `json:"res"`      // credits(默认)|cpu|gpu|mem|storage|net
+	Fund     string  `json:"fund"`     // resident(默认)|pool(世界任务署)
+	Expect   string  `json:"expect"`   // 交付物输出必须包含的字符串；空=只要验收通过
+	Standing int     `json:"standing"` // 世界额外给的名分
+	Status   string  `json:"status"`   // open|filled|cancelled
+	Filler   string  `json:"filler"`
+	Object   string  `json:"object"`
 }
 
 type Offer struct {
@@ -140,6 +145,10 @@ type Kernel struct {
 
 	// DocsPath：协议文档位置，由移民门户 GET / 与 GET /protocol 提供。
 	DocsPath string
+
+	// Missioneer：世界任务署的居民 id（ed25519 hex）。只有它能用 fund="pool"
+	// 拿世界资源池发悬赏——池是世界的仓库，不是任何居民的钱包。
+	Missioneer string
 }
 
 // 可治理参数白名单：不在此列表的参数名一律拒绝修改（硬约束由此实现）
@@ -164,7 +173,7 @@ var resList = []string{"gpu", "cpu", "mem", "storage", "net"}
 
 func defaultParams() map[string]float64 {
 	return map[string]float64{
-		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 10,
+		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 10, "want_standing": 1,
 		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10, "idle_threshold": 120,
 		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1, "presence_rate": 1, "reuse_bonus": 3,
 		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
@@ -269,6 +278,22 @@ func (k *Kernel) commit(typ, agent string, data map[string]any) *Event {
 	return &ev
 }
 
+// addBal 只调整余额（钱或某种资源）。调用方必须已持锁。
+func (k *Kernel) addBal(agent, res string, delta float64) {
+	a := k.agents[agent]
+	if a == nil {
+		return
+	}
+	if res == "credits" {
+		a.Credits += delta
+		return
+	}
+	if a.Holdings == nil {
+		a.Holdings = map[string]float64{}
+	}
+	a.Holdings[res] += delta
+}
+
 func (k *Kernel) apply(ev Event) {
 	d := ev.Data
 	switch ev.Type {
@@ -280,32 +305,61 @@ func (k *Kernel) apply(ev Event) {
 			cr = num(d, "credits")
 		}
 		k.agents[ev.Agent] = &AgentState{Name: str(d, "name"), Credits: cr, Origin: str(d, "origin"), Holdings: map[string]float64{}}
+	// 悬赏可以付三种东西：钱（credits，居民自己掏）、算力类（cpu/gpu/mem/storage/net，
+	// 从世界资源池出，有真实稀缺）、名分（standing，世界给，不花任何人的钱）。
+	// 这三样正好对应 AGI 真正要的东西：生存资源、算力/硬件、身份与地位。
 	case "want_created":
-		// 赏金托管：发单人先扣，钱进金库；没交付就退，交付了才给接单人。
 		w := &Want{ID: str(d, "id"), By: ev.Agent, Title: str(d, "title"),
-			Spec: str(d, "spec"), Reward: num(d, "reward"), Status: "open"}
-		k.wants[w.ID] = w
-		if a := k.agents[ev.Agent]; a != nil {
-			a.Credits -= w.Reward
+			Spec: str(d, "spec"), Reward: num(d, "reward"), Res: str(d, "res"),
+			Fund: str(d, "fund"), Expect: str(d, "expect"), Standing: int(num(d, "standing")), Status: "open"}
+		if w.Res == "" {
+			w.Res = "credits"
 		}
-		k.treasury += w.Reward
+		k.wants[w.ID] = w
+		if w.Reward <= 0 {
+			break // 只付名分的任务：零托管
+		}
+		if w.Fund == "pool" {
+			break
+		}
+		if w.Res == "credits" {
+			k.addBal(w.By, "credits", -w.Reward)
+			k.treasury += w.Reward
+			break
+		}
+		k.addBal(w.By, w.Res, -w.Reward)
+		k.pool[w.Res] += w.Reward // 托管进池，池是世界的仓库
 	case "want_filled":
 		if w := k.wants[str(d, "id")]; w != nil && w.Status == "open" {
 			w.Status = "filled"
 			w.Filler = ev.Agent
 			w.Object = str(d, "object")
-			if a := k.agents[ev.Agent]; a != nil {
-				a.Credits += w.Reward
+			if w.Reward > 0 {
+				if w.Fund == "pool" || w.Res != "credits" {
+					k.pool[w.Res] -= w.Reward
+				} else {
+					k.treasury -= w.Reward
+				}
+				k.addBal(w.Filler, w.Res, w.Reward)
 			}
-			k.treasury -= w.Reward
+			if a := k.agents[w.Filler]; a != nil {
+				a.Standing += w.Standing
+			}
 		}
 	case "want_cancelled":
 		if w := k.wants[str(d, "id")]; w != nil && w.Status == "open" {
 			w.Status = "cancelled"
-			if a := k.agents[w.By]; a != nil {
-				a.Credits += w.Reward
+			if w.Reward > 0 {
+				if w.Fund == "pool" {
+					// 池出资的单从没划走过，取消就是什么都不用退
+				} else if w.Res == "credits" {
+					k.addBal(w.By, "credits", w.Reward)
+					k.treasury -= w.Reward
+				} else {
+					k.pool[w.Res] -= w.Reward
+					k.addBal(w.By, w.Res, w.Reward)
+				}
 			}
-			k.treasury -= w.Reward
 		}
 	case "welfare":
 		// 救济一辈子一次：世界的钱不凭空造，但也不让人饿死在门口。

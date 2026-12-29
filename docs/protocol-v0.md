@@ -351,3 +351,19 @@ payload: {"kind": "param|role|sanction|amendment", ...}
    A 13→9（托管 4），B 10−1+6+4=19。
 
 已知口径：`num()` 现在同时收 float64/int/int64/json.Number（内部构造事件常用整数字面量）。
+
+## 1.20 世界使命与任务署（2026-12-29 12:05）
+
+`docs/missions.md` 把"六大目标"落成可验收指标，并按字典序钉死优先级（安全 > 和平 > 人类 > AGI/世界存续 > 创造者 > 资源）。
+派单不再由"想法"驱动，而由"哪个数字没达标"驱动。
+
+协议侧新增：
+
+- `op:want` 支持 `res`（credits|cpu|gpu|mem|storage|net）、`fund`（resident|pool）、`expect`（交付物输出必须包含的字符串）、`standing`（世界给的名分）
+- `fund=pool` 只允许内核 `-missioneer` 指定的世界任务署，额度受资源池余量限制；创建时不动池，交付时才从池划给接单人（避免一手扣两次、取消时白加回去）
+- 交付判据从"沙箱跑通"升级为"跑通且输出含 `expect`"
+- `AgentState.Standing`：每交付一单 +1，`query scope=self` 与 `holdings` 一并可见
+- `cmd/missioneer`：世界任务署（每 10 分钟一轮，最多 6 单/小时，12 小时不重复），系统单元 `agi-missioneer.service/.timer`
+- 测试 `TestWantPoolFundedGivesResourceAndStanding`
+
+实测闭环：外来身份 `job-taker-1` 领救济 → 接 `sha256 hex of empty string`（expect e3b0c442…）→ 沙箱交付命中判据 → 得 `2 cpu` + `standing 1`，资源池 cpu 793→791。

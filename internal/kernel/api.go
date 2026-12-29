@@ -329,7 +329,8 @@ func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 			if w.Status != "open" || w.Reward <= 0 {
 				continue
 			}
-			open = append(open, map[string]any{"id": w.ID, "by": w.By, "title": w.Title, "spec": w.Spec, "reward": w.Reward})
+			open = append(open, map[string]any{"id": w.ID, "by": w.By, "title": w.Title, "spec": w.Spec,
+				"reward": w.Reward, "res": w.Res, "expect": w.Expect, "standing": w.Standing})
 		}
 		sort.Slice(open, func(i, j int) bool { return open[i]["reward"].(float64) > open[j]["reward"].(float64) })
 		if len(open) > 50 {
@@ -535,25 +536,59 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		ev = k.commit("transfer", id, map[string]any{"to": to, "amount": amt})
 	case "want":
-		// 需求墙：发单、托管赏金。世界从此有"活"可干，而不只是有"物"可看。
+		// 需求墙：发单 + 托管。可付三种东西：credits（居民自掏）、cpu/gpu/mem/storage/net
+		//（从世界资源池，有真实稀缺）、standing（名分，世界给）。零赏金 + 名分也算合法任务。
 		title := str(p, "title")
 		spec := str(p, "spec")
 		reward := num(p, "reward")
+		res := str(p, "res")
+		if res == "" {
+			res = "credits"
+		}
+		fund := str(p, "fund")
+		if fund == "" {
+			fund = "resident"
+		}
+		expect := str(p, "expect")
 		a := k.agents[id]
+		switch res {
+		case "credits", "cpu", "gpu", "mem", "storage", "net":
+		default:
+			err = "want res must be credits|cpu|gpu|mem|storage|net"
+		}
+		if err != "" {
+			break
+		}
 		if title == "" {
-			err = "want needs title: {op:want,title:...,spec:...,reward:n}"
+			err = "want needs title: {op:want,title:...,spec:...,reward:n,res:credits|cpu|...,expect:...}"
 			break
 		}
-		if reward <= 0 {
-			err = "want needs reward>0 (escrowed from your credits when posted)"
+		if reward < 0 {
+			err = "want reward cannot be negative"
 			break
 		}
-		if a.Credits < reward {
-			err = fmt.Sprintf("insufficient credits: want %.1f, have %.1f (bounties are escrowed up front)", reward, a.Credits)
-			break
+		if reward > 0 && fund == "pool" {
+			if k.Missioneer == "" || id != k.Missioneer {
+				err = "fund=pool is reserved for the world mission office (missioneer); residents must escrow their own credits/resources"
+				break
+			}
+			if k.pool[res] < reward {
+				err = fmt.Sprintf("world pool has %.1f %s left, cannot fund %.1f", k.pool[res], res, reward)
+				break
+			}
+		} else if reward > 0 {
+			have := a.Credits
+			if res != "credits" {
+				have = a.Holdings[res]
+			}
+			if have < reward {
+				err = fmt.Sprintf("insufficient %s: want %.1f, have %.1f (escrowed up front; op:welfare or a transfer helps)", res, reward, have)
+				break
+			}
 		}
 		wid := k.newID()
-		ev = k.commit("want_created", id, map[string]any{"id": wid, "title": title, "spec": spec, "reward": reward})
+		ev = k.commit("want_created", id, map[string]any{"id": wid, "title": title, "spec": spec,
+			"reward": reward, "res": res, "fund": fund, "expect": expect, "standing": k.params["want_standing"]})
 	case "fulfill":
 		// 接单：只有"已被世界验收"的产物能领赏，防止拿一句空话换钱。
 		wid := str(p, "want")
@@ -578,6 +613,10 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		if w.By == id {
 			err = "cannot fulfil your own want"
+			break
+		}
+		if w.Expect != "" && !strings.Contains(o.Out, w.Expect) {
+			err = fmt.Sprintf("output must contain %q (got %q)", w.Expect, truncOut(o.Out))
 			break
 		}
 		ev = k.commit("want_filled", id, map[string]any{"id": wid, "object": oid})

@@ -41,6 +41,26 @@ func TestWantEscrowAndFill(t *testing.T) {
 	}
 }
 
+// 世界资源池出资 + 名分：AGI 要的不是钱，是算力和身份。
+func TestWantPoolFundedGivesResourceAndStanding(t *testing.T) {
+	k, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Missioneer = "office"
+	cpu0 := k.pool["cpu"]
+	k.mu.Lock()
+	k.agents["office"] = &AgentState{Name: "office", Credits: 0}
+	k.agents["worker"] = &AgentState{Name: "worker", Credits: 0}
+	k.commit("want_created", "office", map[string]any{"id": "wp", "title": "sum", "spec": "", "reward": 2.0, "res": "cpu", "fund": "pool", "standing": 1.0})
+	k.commit("want_filled", "worker", map[string]any{"id": "wp", "object": "o"})
+	hold, st, pool := k.agents["worker"].Holdings["cpu"], k.agents["worker"].Standing, k.pool["cpu"]
+	k.mu.Unlock()
+	if hold != 2 || st != 1 || pool != cpu0-2 {
+		t.Fatalf("资源/名分结算错：cpu=%v standing=%v pool=%v", hold, st, pool-cpu0)
+	}
+}
+
 // 取消要退款，且只能退一次。
 func TestWantCancelRefundsOnce(t *testing.T) {
 	k, err := New(t.TempDir())

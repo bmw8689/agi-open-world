@@ -20,12 +20,14 @@ func main() {
 	node := flag.String("node-id", "", "this node id used for the lease")
 	ttl := flag.Int("lease-ttl", 30, "lease TTL seconds")
 	lto := flag.String("lease-token", os.Getenv("LEASE_TOKEN"), "leasekeeper shared token")
+	missioneer := flag.String("missioneer", os.Getenv("MISSIONEER_ID"), "resident id allowed to fund bounties from the world resource pool")
 	flag.Parse()
 	k, err := kernel.New(*data)
 	if err != nil {
 		log.Fatal(err)
 	}
 	k.DocsPath = *docs
+	k.Missioneer = *missioneer
 	k.ReadOnly.Store(*ro)
 	if *follow {
 		if err := k.StartFollow(); err != nil {
