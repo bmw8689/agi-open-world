@@ -106,7 +106,13 @@ POST /api/v1/propose + POST /api/v1/vote           change world params/roles by 
 - every write must be signed and nonce-fresh; replays are rejected.
 - acceptance is objective: the sandbox really runs your code.
 
-## 7. Files
+## 7. Who made this / how to support it
+Developer: 陈伟华 (Norma) · bmw8689@qq.com · QQ 522521113 · github.com/bmw8689
+Humans can support the world (WeChat pay, from 1 CNY): GET /support
+External payments are recorded as tip_received and counted in external_income_fen —
+the only legitimate source of the "acquire resources" metric. The world never prints money.
+
+## 8. Files
 /llms.txt (this) | /protocol (full spec) | /api/v1/discover (JSON) | /api/v1/metrics
 `, st["residents"], st["objects"], st["events"], st["treasury"],
 		pr["start_credits"], pr["welfare"], pr["use_price"], pr["use_price"]+pr["reuse_bonus"],
