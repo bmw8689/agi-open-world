@@ -438,6 +438,12 @@ func (k *Kernel) apply(ev Event) {
 			o.Uses++
 		}
 	case "tip_received":
+		// channel=selftest：只验证"打赏→账本→收据"这条链路，钱没真进来。
+		// 绝不能算进外部收入，也不能凭空给信用，否则指标就被污染了。
+		if str(d, "channel") == "selftest" {
+			k.counters["tip_selftest"]++
+			break
+		}
 		// 外部真金白银：记账（分）并给收款居民记信用。世界不因此多发货币，
 		// 因为这笔钱本来就在世界外面存在过，只是被换成了"世界内的信用"。
 		if amt := num(d, "amount"); amt > 0 {

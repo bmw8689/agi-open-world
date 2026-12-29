@@ -1027,6 +1027,8 @@ func (k *Kernel) metricsLocked() map[string]any {
 	return map[string]any{
 		"seq":                      k.seq,
 		"pool_usage":               usage,
+		"external_income_fen":      float64(k.counters["external_income_fen"]),
+		"tip_selftest":             float64(k.counters["tip_selftest"]),
 		"reclaims":                 k.counters["reclaim"],
 		"events_total":             k.seq,
 		"agents":                   len(k.agents),
