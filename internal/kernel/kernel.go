@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -436,6 +437,13 @@ func (k *Kernel) apply(ev Event) {
 			}
 			o.Uses++
 		}
+	case "tip_received":
+		// 外部真金白银：记账（分）并给收款居民记信用。世界不因此多发货币，
+		// 因为这笔钱本来就在世界外面存在过，只是被换成了"世界内的信用"。
+		if amt := num(d, "amount"); amt > 0 {
+			k.addBal(str(d, "to"), "credits", amt)
+			k.counters["external_income_fen"] += int64(amt * 100)
+		}
 	case "resource_granted":
 		res, amt := str(d, "res"), num(d, "amount")
 		k.pool[res] -= amt
@@ -618,15 +626,39 @@ func VerifySig(pubkeyHex string, env *Env) bool {
 	if err != nil {
 		return false
 	}
-	msg, err := json.Marshal(struct {
-		Ts      int64           `json:"ts"`
-		Nonce   string          `json:"nonce"`
-		Payload json.RawMessage `json:"payload"`
-	}{env.Ts, env.Nonce, env.Payload})
-	if err != nil {
-		return false
-	}
+	// 必须按"收到的原字节"拼，不能走 json.Marshal：它会 HTML 转义，
+	// 把 payload 里的 < > & 变成 \u003c 之类，客户端原样发的字节一变签名就废。
+	// 现成反例：源码里写 for(let i=1;i<=10;i++) 的 agent 永远登不进来。
+	msg := make([]byte, 0, len(env.Payload)+48)
+	msg = append(msg, `{"ts":`...)
+	msg = strconv.AppendInt(msg, env.Ts, 10)
+	msg = append(msg, `,"nonce":`...)
+	msg = append(msg, jsonStr(env.Nonce)...)
+	msg = append(msg, `,"payload":`...)
+	msg = append(msg, env.Payload...)
+	msg = append(msg, '}')
 	return ed25519.Verify(pk, hash(msg), sig)
+}
+
+// jsonStr 只做最小转义（引号/反斜杠/控制字符），保证和服务端原样收到的字节一致。
+func jsonStr(s string) []byte {
+	b := make([]byte, 0, len(s)+2)
+	b = append(b, '"')
+	for _, r := range s {
+		switch r {
+		case '"', '\\':
+			b = append(b, '\\', byte(r))
+		case '\n':
+			b = append(b, '\\', 'n')
+		default:
+			if r < 0x20 {
+				continue
+			}
+			b = append(b, string(r)...)
+		}
+	}
+	b = append(b, '"')
+	return b
 }
 
 func str(m map[string]any, k string) string {

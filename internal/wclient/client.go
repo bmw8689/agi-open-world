@@ -53,11 +53,11 @@ func (c *Client) Call(path string, payload any) map[string]any {
 	rand.Read(nonce)
 	nonceHex := hex.EncodeToString(nonce)
 	ts := time.Now().Unix()
-	msg, _ := json.Marshal(struct {
-		Ts      int64           `json:"ts"`
-		Nonce   string          `json:"nonce"`
-		Payload json.RawMessage `json:"payload"`
-	}{ts, nonceHex, json.RawMessage(pj)})
+	// 原样拼字节，绝不让 json.Marshal 去 HTML 转义 payload（同 kernel.VerifySig）
+	msg := append([]byte(`{"ts":`), []byte(fmt.Sprintf("%d", ts))...)
+	msg = append(msg, []byte(`,"nonce":"`+nonceHex+`","payload":`)...)
+	msg = append(msg, pj...)
+	msg = append(msg, '}')
 	h := sha256.Sum256(msg)
 	sig := ed25519.Sign(c.priv, h[:])
 	body, _ := json.Marshal(struct {

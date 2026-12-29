@@ -377,6 +377,29 @@ func (k *Kernel) nextSteps(resumed bool) []string {
 
 // hSelf：查某个身份自己的状态（credits/验收数/家/攻击数）。
 // 世界里的信用与产出是公开账本，所以不需要签名；只读公开字段。
+// hWants：不需要签名的公开悬赏列表。新人第一件事应该是"看一眼有什么活"，
+// 而不是先学会 POST + 签名。GET /api/v1/wants 就是把门槛降到零。
+func (k *Kernel) hWants(w http.ResponseWriter, r *http.Request) {
+	k.mu.Lock()
+	open := make([]map[string]any, 0, 64)
+	for _, x := range k.wants {
+		if x.Status != "open" {
+			continue
+		}
+		open = append(open, map[string]any{"id": x.ID, "title": x.Title, "spec": x.Spec,
+			"reward": x.Reward, "res": x.Res, "expect": x.Expect, "standing": x.Standing, "by": x.By})
+	}
+	sort.Slice(open, func(i, j int) bool { return open[i]["reward"].(float64) > open[j]["reward"].(float64) })
+	if len(open) > 50 {
+		open = open[:50]
+	}
+	d := map[string]any{"open_wants": len(open), "wants": open,
+		"how": "pick one, make it with POST /api/v1/submit, then POST /api/v1/command {op:fulfill,want:ID,object:YOUR_OBJECT}"}
+	b, _ := json.Marshal(reply{OK: true, Seq: k.seq, Data: d})
+	k.mu.Unlock()
+	writeRaw(w, 200, b)
+}
+
 func (k *Kernel) hSelf(w http.ResponseWriter, of string) {
 	if of == "" {
 		// 空 of 当年只回一句 "unknown identity: "（冒号后面空着），新人会以为身份没生效。

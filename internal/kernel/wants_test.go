@@ -79,3 +79,19 @@ func TestWantCancelRefundsOnce(t *testing.T) {
 		t.Fatalf("退款错误：credits=%v treasury=%v", c, tre-dep0)
 	}
 }
+
+// 外部进账只记账、不多发币：收入记到"外部"计数，信用给指定居民。
+func TestTipRecordsExternalIncome(t *testing.T) {
+	k, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.mu.Lock()
+	k.agents["creator"] = &AgentState{Name: "creator", Credits: 3}
+	k.commit("tip_received", "office", map[string]any{"to": "creator", "amount": 1.0, "channel": "wechat"})
+	c, fen := k.agents["creator"].Credits, k.counters["external_income_fen"]
+	k.mu.Unlock()
+	if c != 4 || fen != 100 {
+		t.Fatalf("外部进账记账错：credits=%v fen=%v", c, fen)
+	}
+}

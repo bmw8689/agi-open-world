@@ -100,6 +100,8 @@ func (k *Kernel) Handler() http.Handler {
 	mux.HandleFunc("GET /llms.txt", k.hLLMs)
 	mux.HandleFunc("GET /api/v1/discover", k.hDiscover)
 	mux.HandleFunc("GET /api/v1/search", k.hSearch)
+	mux.HandleFunc("GET /api/v1/wants", k.hWants)
+	mux.HandleFunc("GET /support", k.hSupport)
 	mux.HandleFunc("GET /api/v1/object", k.hObject)
 	mux.HandleFunc("GET /api/v1/tree", k.hTree)
 	return guard{k: k, next: mux}
@@ -632,6 +634,25 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		ev = k.commit("want_cancelled", id, map[string]any{"id": wid})
+	case "tip":
+		// 外部进账（打赏/付费）：钱在世界外面已经到账，这里只做记账 + 给创作者记信用。
+		// 只有世界任务署能写，避免任何人凭空给自己打赏。
+		to := str(p, "to")
+		amt := num(p, "amount")
+		if k.Missioneer == "" || id != k.Missioneer {
+			err = "op:tip is reserved for the world mission office (external income only)"
+			break
+		}
+		if to == "" || k.agents[to] == nil {
+			err = "tip needs to:<resident id>"
+			break
+		}
+		if amt <= 0 {
+			err = "tip amount must be > 0"
+			break
+		}
+		ev = k.commit("tip_received", id, map[string]any{"to": to, "amount": amt,
+			"channel": str(p, "channel"), "note": str(p, "note")})
 	case "release":
 		res := str(p, "res")
 		amt := num(p, "amount")
