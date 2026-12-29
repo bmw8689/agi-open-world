@@ -95,6 +95,12 @@ func (k *Kernel) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/log", k.hLog)
 	mux.HandleFunc("GET /{$}", k.hPortal)
 	mux.HandleFunc("GET /protocol", k.hProtocol)
+	// 可发现性三件套：说明书、目录、检索
+	mux.HandleFunc("GET /llms.txt", k.hLLMs)
+	mux.HandleFunc("GET /api/v1/discover", k.hDiscover)
+	mux.HandleFunc("GET /api/v1/search", k.hSearch)
+	mux.HandleFunc("GET /api/v1/object", k.hObject)
+	mux.HandleFunc("GET /api/v1/tree", k.hTree)
 	return guard{k: k, next: mux}
 }
 
@@ -193,7 +199,7 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 	if a, ok := k.agents[p.Pubkey]; ok {
 		// 幂等：同一 pubkey 再次注册 = 身份恢复（进程重启后复用旧身份），
 		// 返回既有信用，不新建居民。否则客户端会陷入"已注册"的无限重试。
-		writeJSON(w, 200, reply{OK: true, Seq: k.seq, Data: map[string]any{"id": p.Pubkey, "credits": a.Credits, "resumed": true}})
+		writeJSON(w, 200, reply{OK: true, Seq: k.seq, Data: map[string]any{"id": p.Pubkey, "credits": a.Credits, "resumed": true, "next_steps": k.nextSteps(true)}})
 		return
 	}
 	// 同源限流：一个物理来源最多 8 个身份（一个主体多个节点是常态，无限分叉不是）。
@@ -219,7 +225,7 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 	env.Nonce = env.Nonce + ":reg"
 	k.nonces[env.Nonce] = true
 	ev := k.commit("registered", p.Pubkey, map[string]any{"name": p.Name, "credits": bootstrap, "origin": p.Origin})
-	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"id": p.Pubkey, "credits": k.agents[p.Pubkey].Credits}})
+	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"id": p.Pubkey, "credits": k.agents[p.Pubkey].Credits, "next_steps": k.nextSteps(false)}})
 }
 
 func (k *Kernel) hQuery(w http.ResponseWriter, r *http.Request) {

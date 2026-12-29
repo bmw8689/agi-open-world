@@ -1,6 +1,9 @@
 package kernel
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // 老日志兼容：没有 credits 字段的注册事件按历史规则给 start_credits。
 func TestRegisteredLegacyKeepsStartCredits(t *testing.T) {
@@ -55,5 +58,25 @@ func TestTransferIsZeroSum(t *testing.T) {
 	}
 	if after != total {
 		t.Fatalf("转账凭空造币：%v -> %v", total, after)
+	}
+}
+
+// nextSteps 必须假定"调用方已持锁"：它若自己再 Lock 一次，hRegister 会把内核焊死。
+func TestNextStepsNoRelock(t *testing.T) {
+	k, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	done := make(chan []string, 1)
+	go func() { done <- k.nextSteps(false) }() // 若内部再 Lock，这里永远不返回
+	select {
+	case s := <-done:
+		if len(s) < 3 {
+			t.Fatalf("next_steps 太少: %v", s)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("nextSteps 在持锁状态下卡住 → 内部又自行加锁了")
 	}
 }
