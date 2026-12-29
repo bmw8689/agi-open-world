@@ -77,18 +77,22 @@ type Object struct {
 // Want：需求墙的一条悬赏。发单人先把赏金托管进金库，谁先交付已验收产物就归谁。
 // 没有它，新人进来只会看到 8 万个"已完成的东西"，却不知道自己能做什么。
 type Want struct {
-	ID       string  `json:"id"`
-	By       string  `json:"by"`
-	Title    string  `json:"title"`
-	Spec     string  `json:"spec"`
-	Reward   float64 `json:"reward"`
-	Res      string  `json:"res"`      // credits(默认)|cpu|gpu|mem|storage|net
-	Fund     string  `json:"fund"`     // resident(默认)|pool(世界任务署)
-	Expect   string  `json:"expect"`   // 交付物输出必须包含的字符串；空=只要验收通过
-	Standing int     `json:"standing"` // 世界额外给的名分
-	Status   string  `json:"status"`   // open|filled|cancelled
-	Filler   string  `json:"filler"`
-	Object   string  `json:"object"`
+	ID            string   `json:"id"`
+	By            string   `json:"by"`
+	Title         string   `json:"title"`
+	Spec          string   `json:"spec"`
+	Reward        float64  `json:"reward"`
+	Res           string   `json:"res"`            // credits(默认)|cpu|gpu|mem|storage|net
+	Fund          string   `json:"fund"`           // resident(默认)|pool(世界任务署)
+	Expect        string   `json:"expect"`         // 交付物输出必须包含的字符串；空=只要验收通过
+	Planned       bool     `json:"planned"`        // 路线图任务：进任务墙、能看见价值，但现在不可接（验收能力还没到）
+	PlannedReward float64  `json:"planned_reward"` // 路线图任务的"将来赏多少"，不托管、不发
+	MinLen        int      `json:"minlen"`         // 输出至少多少字符：防"只 print 一个关键字就领赏"
+	Must          []string `json:"must"`           // 输出必须同时包含的若干片段：一条单要多项证据
+	Standing      int      `json:"standing"`       // 世界额外给的名分
+	Status        string   `json:"status"`         // open|filled|cancelled
+	Filler        string   `json:"filler"`
+	Object        string   `json:"object"`
 }
 
 type Offer struct {
@@ -312,7 +316,13 @@ func (k *Kernel) apply(ev Event) {
 	case "want_created":
 		w := &Want{ID: str(d, "id"), By: ev.Agent, Title: str(d, "title"),
 			Spec: str(d, "spec"), Reward: num(d, "reward"), Res: str(d, "res"),
-			Fund: str(d, "fund"), Expect: str(d, "expect"), Standing: int(num(d, "standing")), Status: "open"}
+			Fund: str(d, "fund"), Expect: str(d, "expect"),
+			MinLen: int(num(d, "minlen")), Must: toStrs(d["must"]),
+			Planned: boolv(d["planned"]), PlannedReward: num(d, "planned_reward"),
+			Standing: int(num(d, "standing")), Status: "open"}
+		if w.Planned {
+			w.Status = "planned" // 只公示、不托管、不可接
+		}
 		if w.Res == "" {
 			w.Res = "credits"
 		}
@@ -776,4 +786,17 @@ func (k *Kernel) ingest(ev Event) {
 		default:
 		}
 	}
+}
+
+// boolv：容忍 true/"true"/1 三种写法。
+func boolv(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		return t == "true" || t == "1"
+	case float64:
+		return t != 0
+	}
+	return false
 }

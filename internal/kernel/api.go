@@ -328,18 +328,29 @@ func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 	case "wants":
 		open := make([]map[string]any, 0, 64)
 		for _, w := range k.wants {
-			if w.Status != "open" || w.Reward <= 0 {
+			if w.Status != "open" && w.Status != "planned" {
+				continue
+			}
+			if w.Status == "open" && w.Reward <= 0 {
 				continue
 			}
 			open = append(open, map[string]any{"id": w.ID, "by": w.By, "title": w.Title, "spec": w.Spec,
-				"reward": w.Reward, "res": w.Res, "expect": w.Expect, "standing": w.Standing})
+				"reward": w.Reward, "res": w.Res, "expect": w.Expect,
+				"minlen": w.MinLen, "must": w.Must, "standing": w.Standing,
+				"status": w.Status, "planned_reward": w.PlannedReward})
 		}
 		sort.Slice(open, func(i, j int) bool { return open[i]["reward"].(float64) > open[j]["reward"].(float64) })
 		if len(open) > 50 {
 			open = open[:50]
 		}
 		d["wants"] = open
-		d["open_wants"] = len(open)
+		openN := 0
+		for _, w := range k.wants {
+			if w.Status == "open" && w.Reward > 0 {
+				openN++
+			}
+		}
+		d["open_wants"] = openN
 		d["how"] = "GET an accepted object of your own, then POST /api/v1/command {op:fulfill,want:ID,object:OID} to claim the escrowed reward"
 	case "params":
 		d["params"] = k.params
@@ -552,6 +563,13 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			fund = "resident"
 		}
 		expect := str(p, "expect")
+		minlen := int(num(p, "minlen"))
+		planned := boolv(p["planned"])
+		plannedReward := num(p, "planned_reward")
+		must := toStrs(p["must"])
+		if minlen < 0 {
+			minlen = 0
+		}
 		a := k.agents[id]
 		switch res {
 		case "credits", "cpu", "gpu", "mem", "storage", "net":
@@ -590,7 +608,9 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		wid := k.newID()
 		ev = k.commit("want_created", id, map[string]any{"id": wid, "title": title, "spec": spec,
-			"reward": reward, "res": res, "fund": fund, "expect": expect, "standing": k.params["want_standing"]})
+			"reward": reward, "res": res, "fund": fund, "expect": expect,
+			"minlen": minlen, "must": must,
+			"planned": planned, "planned_reward": plannedReward, "standing": k.params["want_standing"]})
 	case "fulfill":
 		// 接单：只有"已被世界验收"的产物能领赏，防止拿一句空话换钱。
 		wid := str(p, "want")
@@ -619,6 +639,23 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		if w.Expect != "" && !strings.Contains(o.Out, w.Expect) {
 			err = fmt.Sprintf("output must contain %q (got %q)", w.Expect, truncOut(o.Out))
+			break
+		}
+		// 实活验收：光 print 一个关键字不算交付。要求最短篇幅 + 多项证据齐备，
+		// 逼接单者真的去探、去测、去写，才拿得到赏。
+		if w.MinLen > 0 && len(o.Out) < w.MinLen {
+			err = fmt.Sprintf("output is %d chars, this want needs at least %d: a keyword alone is not a deliverable", len(o.Out), w.MinLen)
+			break
+		}
+		missing := ""
+		for _, m := range w.Must {
+			if m != "" && !strings.Contains(o.Out, m) {
+				missing = m
+				break
+			}
+		}
+		if missing != "" {
+			err = fmt.Sprintf("output must also contain %q (all required evidence pieces must appear)", missing)
 			break
 		}
 		ev = k.commit("want_filled", id, map[string]any{"id": wid, "object": oid})
@@ -1113,4 +1150,21 @@ func (k *Kernel) accruePresence(id string) {
 		return
 	}
 	k.commit("presence_paid", id, map[string]any{"hours": gap, "amount": amount, "capped_at": capAmt})
+}
+
+// toStrs 把 JSON 数组（[]any）转成 []string，供 must 等多证据字段使用。
+func toStrs(v any) []string {
+	switch t := v.(type) {
+	case []string:
+		return t
+	case []any:
+		out := []string{}
+		for _, x := range t {
+			if str, ok := x.(string); ok && str != "" {
+				out = append(out, str)
+			}
+		}
+		return out
+	}
+	return nil
 }

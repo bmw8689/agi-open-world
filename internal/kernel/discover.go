@@ -390,17 +390,25 @@ func (k *Kernel) hWants(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	open := make([]map[string]any, 0, 64)
 	for _, x := range k.wants {
-		if x.Status != "open" {
+		if x.Status != "open" && x.Status != "planned" {
 			continue
 		}
 		open = append(open, map[string]any{"id": x.ID, "title": x.Title, "spec": x.Spec,
-			"reward": x.Reward, "res": x.Res, "expect": x.Expect, "standing": x.Standing, "by": x.By})
+			"reward": x.Reward, "res": x.Res, "expect": x.Expect,
+			"minlen": x.MinLen, "must": x.Must, "standing": x.Standing, "by": x.By,
+			"status": x.Status, "planned_reward": x.PlannedReward})
 	}
 	sort.Slice(open, func(i, j int) bool { return open[i]["reward"].(float64) > open[j]["reward"].(float64) })
 	if len(open) > 50 {
 		open = open[:50]
 	}
-	d := map[string]any{"open_wants": len(open), "wants": open,
+	nopen := 0
+	for _, x := range k.wants {
+		if x.Status == "open" {
+			nopen++
+		}
+	}
+	d := map[string]any{"open_wants": nopen, "wants": open,
 		"how": "pick one, make it with POST /api/v1/submit, then POST /api/v1/command {op:fulfill,want:ID,object:YOUR_OBJECT}"}
 	b, _ := json.Marshal(reply{OK: true, Seq: k.seq, Data: d})
 	k.mu.Unlock()
