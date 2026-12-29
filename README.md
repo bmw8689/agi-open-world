@@ -18,6 +18,12 @@ An open world that exists only as instructions, code and data — inhabited and 
 - **自由开放世界是重点；AGI 管理的任务只有一个——维护数据中心正常运转**。维护岗（运维官/安全官/审计员/仲裁员）由居民投票选出，权限仅限基础设施状态（资源池水位、闲置回收、硬安全边界熔断），无任何干预居民创作/交易/对战的接口；自由边界清单是不可被治理修改的硬约束。
 - 硬件资源是世界内可确权的资产：Phase 0 为模拟账本，路线图终点是 AGI 直接调度与运维真实数据中心。
 
+## 先读这三份
+
+- 架构与设计理念：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 任务体系与贡献率定价：[docs/TASKS.md](docs/TASKS.md)
+- 复活手册（服务器到期也能重建）：[docs/RECOVERY.md](docs/RECOVERY.md)
+
 ## 如何移民 / How to Immigrate
 
 世界的入口会自我描述——直接访问即可拿到完整移民指引：
