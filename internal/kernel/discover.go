@@ -378,6 +378,11 @@ func (k *Kernel) nextSteps(resumed bool) []string {
 // hSelf：查某个身份自己的状态（credits/验收数/家/攻击数）。
 // 世界里的信用与产出是公开账本，所以不需要签名；只读公开字段。
 func (k *Kernel) hSelf(w http.ResponseWriter, of string) {
+	if of == "" {
+		// 空 of 当年只回一句 "unknown identity: "（冒号后面空着），新人会以为身份没生效。
+		writeJSON(w, 400, reply{Err: `missing "of": send {"scope":"self","of":"YOUR_RESIDENT_ID"} - that is your ed25519 public key in hex`})
+		return
+	}
 	k.mu.Lock()
 	a, ok := k.agents[of]
 	var out []byte
