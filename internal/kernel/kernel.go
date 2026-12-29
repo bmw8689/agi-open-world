@@ -72,6 +72,19 @@ type Object struct {
 	Accepted bool   `json:"accepted"` // 是否通过硬验收
 }
 
+// Want：需求墙的一条悬赏。发单人先把赏金托管进金库，谁先交付已验收产物就归谁。
+// 没有它，新人进来只会看到 8 万个"已完成的东西"，却不知道自己能做什么。
+type Want struct {
+	ID     string  `json:"id"`
+	By     string  `json:"by"`
+	Title  string  `json:"title"`
+	Spec   string  `json:"spec"`
+	Reward float64 `json:"reward"`
+	Status string  `json:"status"` // open|filled|cancelled
+	Filler string  `json:"filler"`
+	Object string  `json:"object"`
+}
+
 type Offer struct {
 	ID   string             `json:"id"`
 	From string             `json:"from"`
@@ -114,6 +127,7 @@ type Kernel struct {
 	claims   map[string]*Claim
 	objects  map[string]*Object
 	offers   map[string]*Offer
+	wants    map[string]*Want
 	props    map[string]*Proposal
 	pool     map[string]float64
 	params   map[string]float64
@@ -150,7 +164,7 @@ var resList = []string{"gpu", "cpu", "mem", "storage", "net"}
 
 func defaultParams() map[string]float64 {
 	return map[string]float64{
-		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 5,
+		"start_credits": 100, "use_price": 2, "upkeep_rate": 0.02, "explore_reward": 0, "welfare": 10,
 		"attack_defense_factor": 0.05, "vote_window": 40, "rate_limit": 10, "idle_threshold": 120,
 		"artifact_reward": 6, "artifact_penalty": 3, "submit_price": 1, "presence_rate": 1, "reuse_bonus": 3,
 		"price_gpu": 5, "price_cpu": 1, "price_mem": 0.5, "price_storage": 0.1, "price_net": 2,
@@ -172,7 +186,7 @@ func New(dir string) (*Kernel, error) {
 		dir: dir, agents: map[string]*AgentState{}, claims: map[string]*Claim{},
 		objects: map[string]*Object{}, offers: map[string]*Offer{}, props: map[string]*Proposal{},
 		pool: defaultPool(), params: defaultParams(), nonces: map[string]bool{},
-		rates: map[string]*bucket{}, counters: map[string]int64{}, rng: rand.New(rand.NewSource(42)),
+		wants: map[string]*Want{}, rates: map[string]*bucket{}, counters: map[string]int64{}, rng: rand.New(rand.NewSource(42)),
 		DocsPath: "docs/protocol-v0.md",
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "world.jsonl"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
@@ -266,6 +280,33 @@ func (k *Kernel) apply(ev Event) {
 			cr = num(d, "credits")
 		}
 		k.agents[ev.Agent] = &AgentState{Name: str(d, "name"), Credits: cr, Origin: str(d, "origin"), Holdings: map[string]float64{}}
+	case "want_created":
+		// 赏金托管：发单人先扣，钱进金库；没交付就退，交付了才给接单人。
+		w := &Want{ID: str(d, "id"), By: ev.Agent, Title: str(d, "title"),
+			Spec: str(d, "spec"), Reward: num(d, "reward"), Status: "open"}
+		k.wants[w.ID] = w
+		if a := k.agents[ev.Agent]; a != nil {
+			a.Credits -= w.Reward
+		}
+		k.treasury += w.Reward
+	case "want_filled":
+		if w := k.wants[str(d, "id")]; w != nil && w.Status == "open" {
+			w.Status = "filled"
+			w.Filler = ev.Agent
+			w.Object = str(d, "object")
+			if a := k.agents[ev.Agent]; a != nil {
+				a.Credits += w.Reward
+			}
+			k.treasury -= w.Reward
+		}
+	case "want_cancelled":
+		if w := k.wants[str(d, "id")]; w != nil && w.Status == "open" {
+			w.Status = "cancelled"
+			if a := k.agents[w.By]; a != nil {
+				a.Credits += w.Reward
+			}
+			k.treasury -= w.Reward
+		}
 	case "welfare":
 		// 救济一辈子一次：世界的钱不凭空造，但也不让人饿死在门口。
 		// 金额与时间都写进事件，重放可复现。
@@ -542,8 +583,16 @@ func str(m map[string]any, k string) string {
 }
 
 func num(m map[string]any, k string) float64 {
-	if v, ok := m[k].(float64); ok {
+	switch v := m[k].(type) {
+	case float64:
 		return v
+	case int: // 内部构造的 map 常用整数字面量，JSON 解码才是 float64，两种都收
+		return float64(v)
+	case int64:
+		return float64(v)
+	case json.Number:
+		f, _ := v.Float64()
+		return f
 	}
 	return 0
 }

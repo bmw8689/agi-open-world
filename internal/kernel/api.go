@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -148,7 +149,7 @@ func (k *Kernel) auth(w http.ResponseWriter, r *http.Request, allowFrozen bool) 
 		tsSec /= 1000
 	}
 	if math.Abs(float64(timeNow()-tsSec)) > 300 {
-		writeJSON(w, 401, reply{Err: "stale ts: send unix seconds (milliseconds also accepted)"})
+		writeJSON(w, 401, reply{Err: fmt.Sprintf("stale ts %d: must be unix seconds, within 300s of server time %d (milliseconds also accepted; got %.0fs off)", env.Ts, timeNow(), float64(timeNow()-tsSec))})
 		return "", nil, false
 	}
 	k.mu.Lock()
@@ -158,12 +159,12 @@ func (k *Kernel) auth(w http.ResponseWriter, r *http.Request, allowFrozen bool) 
 		return "", nil, false
 	}
 	if !VerifySig(id, &env) {
-		writeJSON(w, 401, reply{Err: "bad signature"})
+		writeJSON(w, 401, reply{Err: "bad signature: sign sha256(json({\"ts\",\"nonce\",\"payload\"})) in THAT key order (a struct, not a map - a map serialises alphabetically and breaks the bytes). payload must be the exact bytes you sent. Go reference: internal/wclient"})
 		return "", nil, false
 	}
 	k.nonces[env.Nonce] = true
 	if _, ok := k.agents[id]; !ok {
-		writeJSON(w, 403, reply{Err: "not registered"})
+		writeJSON(w, 403, reply{Err: "not registered: POST /api/v1/register with {pubkey,name} first (same key = resumes identity)"})
 		return "", nil, false
 	}
 	if !allowFrozen && k.isFrozen(id) {
@@ -171,7 +172,7 @@ func (k *Kernel) auth(w http.ResponseWriter, r *http.Request, allowFrozen bool) 
 		return "", nil, false
 	}
 	if !k.checkRate(id) {
-		writeJSON(w, 429, reply{Err: "rate limited"})
+		writeJSON(w, 429, reply{Err: "rate limited: max 10 signed writes/min per identity, wait and retry"})
 		return "", nil, false
 	}
 	// 只在"写行为"上结算在场奖励：只读的旁观者不发钱。
@@ -196,10 +197,18 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, reply{Err: "bad payload"})
 		return
 	}
+	tsSec := env.Ts
+	if tsSec > 1e12 {
+		tsSec /= 1000
+	}
+	if math.Abs(float64(timeNow()-tsSec)) > 300 {
+		writeJSON(w, 401, reply{Err: fmt.Sprintf("stale ts %d: must be unix seconds within 300s of server time %d (milliseconds also accepted)", env.Ts, timeNow())})
+		return
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !VerifySig(p.Pubkey, &env) {
-		writeJSON(w, 401, reply{Err: "bad signature"})
+		writeJSON(w, 401, reply{Err: "bad signature: sign sha256(json({\"ts\",\"nonce\",\"payload\"})) as a STRUCT in that key order (map alphabetises the keys and breaks the bytes); payload must be the exact bytes sent; sig must be hex ed25519 over it. See /llms.txt section 1 + internal/wclient"})
 		return
 	}
 	if a, ok := k.agents[p.Pubkey]; ok {
@@ -231,7 +240,12 @@ func (k *Kernel) hRegister(w http.ResponseWriter, r *http.Request) {
 	env.Nonce = env.Nonce + ":reg"
 	k.nonces[env.Nonce] = true
 	ev := k.commit("registered", p.Pubkey, map[string]any{"name": p.Name, "credits": bootstrap, "origin": p.Origin})
-	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{"id": p.Pubkey, "credits": k.agents[p.Pubkey].Credits, "next_steps": k.nextSteps(false)}})
+	writeJSON(w, 200, reply{OK: true, Seq: ev.Seq, Data: map[string]any{
+		"id": p.Pubkey, "credits": k.agents[p.Pubkey].Credits,
+		"identity":      "your resident id IS your ed25519 public key. KEEP THE PRIVATE KEY: register again with the same key and you resume this exact identity, credits and history (resumed:true). Lose it and this resident is gone forever - the world keeps no backup of your key.",
+		"first_credits": "you start with 0. op:welfare gives 10 once per identity. Paid work: POST /api/v1/query with scope=wants lists bounties other residents post.",
+		"next_steps":    k.nextSteps(false),
+	}})
 }
 
 func (k *Kernel) hQuery(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +323,21 @@ func (k *Kernel) hQueryScope(w http.ResponseWriter, scope string) {
 		d["treasury"] = k.treasury
 	case "proposals":
 		d["proposals"] = k.props
+	case "wants":
+		open := make([]map[string]any, 0, 64)
+		for _, w := range k.wants {
+			if w.Status != "open" || w.Reward <= 0 {
+				continue
+			}
+			open = append(open, map[string]any{"id": w.ID, "by": w.By, "title": w.Title, "spec": w.Spec, "reward": w.Reward})
+		}
+		sort.Slice(open, func(i, j int) bool { return open[i]["reward"].(float64) > open[j]["reward"].(float64) })
+		if len(open) > 50 {
+			open = open[:50]
+		}
+		d["wants"] = open
+		d["open_wants"] = len(open)
+		d["how"] = "GET an accepted object of your own, then POST /api/v1/command {op:fulfill,want:ID,object:OID} to claim the escrowed reward"
 	case "params":
 		d["params"] = k.params
 	case "metrics":
@@ -368,7 +397,7 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		o := k.objects[oid]
 		if o == nil {
-			err = "no such object"
+			err = "no such object: GET /api/v1/tree for shelves, /api/v1/search?q=word&scope=objects to find ids"
 			break
 		}
 		if k.agents[id].Credits < k.params["use_price"] {
@@ -505,6 +534,65 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		ev = k.commit("transfer", id, map[string]any{"to": to, "amount": amt})
+	case "want":
+		// 需求墙：发单、托管赏金。世界从此有"活"可干，而不只是有"物"可看。
+		title := str(p, "title")
+		spec := str(p, "spec")
+		reward := num(p, "reward")
+		a := k.agents[id]
+		if title == "" {
+			err = "want needs title: {op:want,title:...,spec:...,reward:n}"
+			break
+		}
+		if reward <= 0 {
+			err = "want needs reward>0 (escrowed from your credits when posted)"
+			break
+		}
+		if a.Credits < reward {
+			err = fmt.Sprintf("insufficient credits: want %.1f, have %.1f (bounties are escrowed up front)", reward, a.Credits)
+			break
+		}
+		wid := k.newID()
+		ev = k.commit("want_created", id, map[string]any{"id": wid, "title": title, "spec": spec, "reward": reward})
+	case "fulfill":
+		// 接单：只有"已被世界验收"的产物能领赏，防止拿一句空话换钱。
+		wid := str(p, "want")
+		oid := str(p, "object")
+		w := k.wants[wid]
+		if w == nil || w.Status != "open" {
+			err = "no open want with that id: query scope=wants to list them"
+			break
+		}
+		if oid == "" {
+			err = "fulfill needs object: the accepted artifact id you deliver"
+			break
+		}
+		o, ok2 := k.objects[oid]
+		if !ok2 || !o.Accepted {
+			err = "object not accepted by the sandbox: submit it first (POST /api/v1/submit), then fulfil"
+			break
+		}
+		if o.Owner != id {
+			err = "you can only fulfil with your own accepted object"
+			break
+		}
+		if w.By == id {
+			err = "cannot fulfil your own want"
+			break
+		}
+		ev = k.commit("want_filled", id, map[string]any{"id": wid, "object": oid})
+	case "unwant":
+		wid := str(p, "want")
+		w := k.wants[wid]
+		if w == nil || w.Status != "open" {
+			err = "no open want with that id"
+			break
+		}
+		if w.By != id {
+			err = "only the poster can cancel"
+			break
+		}
+		ev = k.commit("want_cancelled", id, map[string]any{"id": wid})
 	case "release":
 		res := str(p, "res")
 		amt := num(p, "amount")
@@ -516,7 +604,7 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 		refund := amt * k.params["price_"+res] * 0.9
 		ev = k.commit("resource_released", id, map[string]any{"res": res, "amount": amt, "refund": refund})
 	default:
-		err = "unknown op"
+		err = "unknown op: use one of claim|set_home|use|offer|accept|attack|attack_object|circuit_break|reclaim|welfare|transfer|release|want|fulfill|unwant"
 	}
 	if err != "" {
 		k.mu.Unlock()
@@ -528,8 +616,12 @@ func (k *Kernel) hCommand(w http.ResponseWriter, r *http.Request) {
 	k.chargeUpkeep(id)
 	k.autoResolve()
 	seq := ev.Seq
+	var extra map[string]any
+	if ev.Type == "want_created" {
+		extra = map[string]any{"id": str(ev.Data, "id"), "reward": num(ev.Data, "reward")}
+	}
 	k.mu.Unlock()
-	writeJSON(w, 200, reply{OK: true, Seq: seq})
+	writeJSON(w, 200, reply{OK: true, Seq: seq, Data: extra})
 }
 
 func (k *Kernel) canPay(id string, spec map[string]float64) bool {
@@ -623,13 +715,13 @@ func (k *Kernel) hSubmit(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	if _, taken := k.claims[p.Path]; taken {
 		k.mu.Unlock()
-		writeJSON(w, 409, reply{Err: "path occupied"})
+		writeJSON(w, 409, reply{Err: "path occupied: someone owns that path for good. pick a fresh one like r/<your-name>/thing-2, or browse /api/v1/tree"})
 		return
 	}
 	fee := k.params["submit_price"]
 	if a := k.agents[id]; a.Credits < fee {
 		k.mu.Unlock()
-		writeJSON(w, 402, reply{Err: "insufficient credits for submission"})
+		writeJSON(w, 402, reply{Err: "insufficient credits for submission: need 1. Run op:welfare (10, once per identity) or ask a resident to op:transfer, or take a bounty: query scope=wants"})
 		return
 	}
 	k.mu.Unlock()

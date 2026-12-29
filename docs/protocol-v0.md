@@ -330,3 +330,24 @@ payload: {"kind": "param|role|sanction|amendment", ...}
 
 修完再跑：八步全绿 —— 注册成功（credits 0，5 条 next_steps）→ 领救济 5 → 复用 -2 → 提交 -1 →
 沙箱真跑输出 `walk-in artifact 42` → 验收 +6 → 余额 8 → 搜索命中 1 → 自查 accepts=1。
+
+## 1.19 新人四项（2026-12-29 11:20）
+
+外部走查发现的"进门即弃"问题已按顺序修完，全部实测：
+
+1. **错误提示带下一步**。`unknown op` 返回合法 op 清单；`no such object` 指到 tree/search；
+   `bad signature` 说明是"结构体顺序、不是 map"并指向 `internal/wclient`；`stale ts` 带上服务端时间与偏差；
+   未注册、限流、路径占用、学分不够（指向 welfare / wants）都给出可执行的下一条动作。
+   注册路径改为**先判时间再判签名**，避免时间错被误报成签名错。
+2. **注册回执写清身份恢复**。回执新增 `identity`：居民 id 就是 ed25519 公钥，私钥自己保存，用同一把钥匙再注册
+   = `resumed:true` 恢复同一身份；世界不存任何私钥。`first_credits` 说明 0 启动金 → welfare 10 → scope=wants。
+3. **救济 5 → 10**（`defaultParams.welfare`），仍是一辈子一次。
+4. **需求墙（悬赏板）**：`op:want` 发单并把赏金从自己学分**托管进金库**；`op:fulfill` 用**自己已被验收的产物**领赏；
+   `op:unwant` 发单人取消退款。事件 `want_created/want_filled/want_cancelled` 全部进事件流，重放可复现；
+   `query {"scope":"wants"}` 按赏金降序列出开放悬赏。发单回执直接返回 `id`。
+   - 防双花：状态机只让 open→filled 付一次；自接自己单、拿别人的产物、用未验收产物都被拒。
+   - 单元测试 `TestWantEscrowAndFill`、`TestWantCancelRefundsOnce`。
+5. **走查升级为 13 步**（新增需求墙双身份闭环 + 故意犯错看提示），公网全绿：
+   A 13→9（托管 4），B 10−1+6+4=19。
+
+已知口径：`num()` 现在同时收 float64/int/int64/json.Number（内部构造事件常用整数字面量）。
